@@ -536,6 +536,9 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
           : null,
         current && canDesign(current) ? item('palette', '美化整页', () => attach(true)) : null,
         item('search', '选择笔记或数据库', choose),
+        cfg.defaults.botRooms && S.team.info.canCreate
+          ? item('people', 'AI 群聊', () => S.team.ai.chatPage('rooms'))
+          : null,
         !editor.agent && !sources.layoutOnly && editor.quickTask !== 'research'
           ? item('people', '子代理协作', () => delegateMenu(target))
           : null,

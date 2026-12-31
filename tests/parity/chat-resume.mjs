@@ -1,6 +1,7 @@
 // Real toolbar, pane lifecycle and browser storage. No external model or saved credentials.
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { randomUUID } from 'node:crypto'
 import './pdf-evidence.mjs'
 import { newOwner, openPage, waitForEditor, withWorkspace } from './browser.mjs'
 
@@ -358,4 +359,252 @@ test('the open AI pane follows a text selection without attaching the rest of th
     assert.deepEqual(errors, [])
     await page.context().close()
   }, { mockAI: true })
+})
+
+test('private Bot rooms opt in, preserve identities across reload and meter only requested voices', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const call = async (api, action, fields = {}) => {
+      const r = await fetch(base + '/api/' + api, {
+        method: 'POST', headers: authenticated, body: JSON.stringify({ action, ...fields }),
+      })
+      assert.equal(r.status, 200, action)
+      return r.json()
+    }
+    await call('ai', 'provider', {
+      name: '验收模型', base: 'https://provider.example/v1', secret: 'demo-writing', models: ['quill'],
+      defaults: { chat: { model: 'quill' }, agent: { model: 'quill' } },
+    })
+    const rev = (await call('team', 'sync')).rev
+    const page = await openPage(browser, base, cookie)
+    page.setDefaultTimeout(9000)
+    await page.emulateMedia({ reducedMotion:'reduce' })
+    const errors = []
+    page.on('pageerror', err => errors.push(err.message))
+    const get = name => page.getByText(name, { exact:true })
+    const button = name => page.getByRole('button', {name, exact:true})
+    const pane = page.locator('.bl-rooms')
+    const input = pane.getByRole('textbox', { name:'群聊消息' })
+    await page.goto(base + '/#/ai/')
+    const plus = button('添加上下文')
+    await plus.click()
+    assert.equal(await get('AI 群聊').count(), 0)
+    await page.keyboard.press('Escape')
+    await page.goto(base + '/#/ai/rooms')
+    await button('前往设置').click()
+    await page.getByLabel('开启 AI 群聊').check()
+    await button('打开 AI 群聊').waitFor()
+    await button('打开 AI 群聊').click()
+    await button('新建群聊').click()
+    await pane.getByRole('textbox',{name:'群名称'}).fill('产品评审组')
+    await button('定制 Bot').click()
+    const dialog = page.locator('#dialog')
+    await dialog.getByPlaceholder('例如成本顾问').fill('成本顾问')
+    await dialog.getByPlaceholder('一句话介绍擅长的任务').fill('估算预算和时间投入')
+    await dialog.getByPlaceholder('任务、输出格式和边界').fill('只计算成本，给出可验证的数字。')
+    await button('保存 Bot').click()
+    await pane.getByText('成本顾问', {exact:true}).first().waitFor()
+    await button('创建群聊').click()
+    await input.waitFor()
+    await input.fill('@所有人 是否要将每周例会从 40 分钟缩短为 20 分钟？')
+    await page.getByLabel('追加汇总').check()
+    await input.press('Enter')
+    await get('已保存 · 本次 4 次模型调用').waitFor()
+    assert.equal(await pane.locator('.bl-room-message').count(), 4)
+    const url = page.url()
+    assert.match(url, /#\/ai\/room-[0-9a-f]{24}$/)
+    await page.reload()
+    await input.waitFor()
+    assert.equal(await pane.locator('.bl-room-message').count(), 4)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await button('点名 成本顾问').click()
+    await input.fill('试行前需要多少投入？')
+    await button('发送').click()
+    await get('已保存 · 本次 1 次模型调用').waitFor()
+    const posts = pane.locator('.bl-room-message')
+    assert.equal(await posts.count(), 5)
+    assert.match(await posts.last().innerText(), /成本顾问/)
+    assert.ok(await pane.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    const data = await call('ai', 'settings')
+    assert.equal(data.chats.length, 0)
+    assert.equal(data.rooms.length, 1)
+    assert.equal(data.usage, 5)
+    assert.equal((await call('team', 'sync')).rev, rev)
+    await button('普通对话').click()
+    await plus.click()
+    await get('AI 群聊').last().click()
+    await pane.getByText('产品评审组', {exact:true}).click()
+    await input.waitFor()
+    assert.equal(await posts.count(), 5)
+    await button('AI 群聊设置').click()
+    await page.getByLabel('开启 AI 群聊').uncheck()
+    await plus.waitFor()
+    const closed = await call('ai', 'settings')
+    assert.equal(closed.defaults.botRooms, false)
+    assert.ok(!closed.rooms)
+    assert.deepEqual(errors, [])
+    await page.context().close()
+  }, { mockAI:true })
+})
+
+test('a new Bot room can add its first model in place and hand off a reply as an unsent draft', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const call = async (action, fields = {}) => {
+      const res = await fetch(base + '/api/ai', {
+        method: 'POST', headers: authenticated, body: JSON.stringify({ action, ...fields }),
+      })
+      assert.equal(res.status, 200, action)
+      return res.json()
+    }
+    await call('prefs', { defaults:{ botRooms:true } })
+    const {id} = await call('room-save', {
+      name:'编辑室', members:['bot-reviewer', 'bot-analyst'], leader:'bot-reviewer',
+    })
+    const page = await openPage(browser, base, cookie)
+    page.setDefaultTimeout(10000)
+    await page.emulateMedia({reducedMotion:'reduce'})
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    const button = name => page.getByRole('button', {name, exact:true})
+    await page.goto(base + '/#/ai/' + id)
+    const pane = page.locator('.bl-rooms')
+    const prompt = pane.getByRole('textbox', {name:'群聊消息'})
+    await prompt.fill('@审阅 核对新的方案')
+    assert.ok(await button('发送').isDisabled())
+    await button('设置模型').click()
+    await button('添加供应商').click()
+    await page.getByPlaceholder('输入或选择模型 ID').fill('quill')
+    await button('保存设置').click()
+    await button('添加供应商').waitFor()
+    await page.keyboard.press('Escape')
+    await button('设置模型').waitFor({state:'hidden'})
+    assert.equal(await prompt.inputValue(), '@审阅 核对新的方案')
+    await button('发送').click()
+    await pane.getByText('已保存 · 本次 1 次模型调用', {exact:true}).waitFor()
+    const sent = await call('room-get', {id})
+    assert.equal(sent.messages.length, 2)
+    assert.equal(sent.messages[1].bot, 'bot-reviewer')
+    await button('带到普通对话草稿').click()
+    const draft = page.locator('[data-pane=chat] .bl-prompt[contenteditable=true]')
+    await draft.waitFor()
+    assert.equal((await draft.innerText()).trim(), sent.messages[1].text)
+    const settings = await call('settings')
+    assert.equal(settings.usage, 1)
+    assert.equal(settings.chats.length, 0)
+    assert.deepEqual(errors, [])
+    await page.context().close()
+  }, {mockAI:true})
+})
+
+test('shared Bot rooms sync invitations, free human messages, personal AI calls and removal across two sessions', async () => {
+  await withWorkspace(async (base, browser) => {
+    const owner = await newOwner(base)
+    const call = async (headers, api, action, fields = {}) => {
+      const res = await fetch(base + '/api/' + api, {
+        method:'POST', headers, body:JSON.stringify({ action, ...fields }),
+      })
+      assert.equal(res.status, 200, action)
+      return res
+    }
+    const invite = await (await call(owner.authenticated, 'team', 'invite', {kind:'member'})).json()
+    const joined = await call(owner.headers, 'team', 'join', {
+      invite:invite.code, username:'teammate', name:'陈晨', password:randomUUID(),
+    })
+    const peer = joined.headers.getSetCookie()[0].split(';')[0]
+    const headers = {...owner.headers, Cookie:peer}
+    const ai = async (actor, act, data = {}) => (await call(actor, 'ai', act, data)).json()
+    for (const h of [owner.authenticated, headers]) await ai(h, 'prefs', {defaults:{botRooms:true}})
+    const cost = (await ai(owner.authenticated, 'agent-save', {
+      name:'预算员', instruction:'仅限创建者的指令', description:'独立测算', allowEdits:false,
+    })).id
+    const pages = await Promise.all([openPage(browser, base, owner.cookie), openPage(browser, base, peer)])
+    const [alice, bob] = pages
+    const errors = []
+    await bob.setViewportSize({width:390, height:844})
+    await Promise.all(pages.map(async p => {
+      p.setDefaultTimeout(13000)
+      await p.emulateMedia({reducedMotion:'reduce'})
+      p.on('pageerror', err => errors.push(err.message))
+      await p.goto(base + '/#/ai/rooms')
+      await p.getByText('新建群聊',{exact:true}).waitFor()
+    }))
+    const btn = (page, name) => page.getByRole('button', {name, exact:true})
+    const msg = page => page.getByRole('textbox', {name:'群聊消息'})
+    const pane = p => p.locator('.bl-rooms')
+    await btn(alice, '新建群聊').click()
+    await alice.getByRole('textbox', {name:'群名称'}).fill('三月采购')
+    await alice.getByLabel('陈晨', {exact:true}).check()
+    await pane(alice).locator('.bl-room-choice', {hasText:'预算员'}).click()
+    await alice.getByRole('textbox', {name:'预算员的群内职责'}).fill('核算总价')
+    await btn(alice, '创建群聊').click()
+    await msg(alice).fill('草稿还没写完')
+    await btn(bob, '加入群聊').waitFor()
+    assert.equal(await msg(bob).count(), 0)
+    await btn(bob, '加入群聊').click()
+    await pane(alice).getByText(/2 人 · /).waitFor()
+    assert.equal(await msg(alice).inputValue(), '草稿还没写完')
+    assert.equal(await btn(bob, '群设置').count(), 0)
+    await msg(bob).fill('采购 3 套设备')
+    await msg(bob).press('Enter')
+    await pane(alice).getByText('采购 3 套设备', {exact:true}).waitFor()
+    assert.equal(await msg(alice).inputValue(), '草稿还没写完')
+    assert.match(await pane(alice).locator('.bl-room-person').innerText(), /陈晨/)
+    await msg(alice).fill('每套 60 元')
+    await msg(alice).press('Enter')
+    await pane(bob).getByText('每套 60 元',{exact:true}).waitFor()
+    assert.equal((await ai(headers,'settings')).usage, 0)
+    await ai(headers, 'provider', {
+      name:'验收模型', base:'https://provider.example/v1', secret:'demo-research', models:['quill'],
+      defaults:{agent:{model:'quill'}},
+    })
+    await bob.reload()
+    await btn(bob, '点名 预算员').click()
+    await msg(bob).fill('算总价')
+    await msg(bob).press('Enter')
+    await pane(bob).getByText('已保存 · 本次 1 次模型调用', {exact:true}).waitFor()
+    await pane(alice).locator('.bl-room-message').waitFor()
+    assert.equal(await pane(alice).locator('.bl-room-message').count(), 1)
+    assert.match(await pane(alice).locator('.bl-room-message').innerText(), /预算员/)
+    assert.equal((await ai(headers, 'settings')).usage, 1)
+    assert.equal((await ai(owner.authenticated, 'settings')).usage, 0)
+    await msg(bob).fill('这条只发给人看')
+    await msg(bob).press('Enter')
+    await pane(alice).getByText('这条只发给人看', {exact:true}).waitFor()
+    assert.equal((await ai(headers, 'settings')).usage, 1)
+    assert.ok(await pane(bob).evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    const id = bob.url().split('/').at(-1)
+    const history = await ai(headers, 'room-get', {id})
+    assert.equal(history.messages[3].bot, cost)
+    assert.equal(history.messages.length, 5)
+    await btn(alice, '群设置').click()
+    await alice.getByLabel('陈晨', {exact:true}).uncheck()
+    await btn(alice, '保存群设置').click()
+    await btn(bob, '新建群聊').waitFor()
+    assert.equal(await msg(bob).count(), 0)
+    assert.equal(await pane(bob).getByText('采购 3 套设备').count(), 0)
+    assert.deepEqual((await ai(headers, 'room-list')).rooms, [])
+    // A second invitation into a room with history requires a separate
+    // confirmation and never restores the prior membership by itself.
+    await btn(alice, '群设置').click()
+    await alice.getByLabel('陈晨', {exact:true}).check()
+    await alice.getByRole('textbox', {name:'预算员的群内职责'}).fill('核算总价')
+    await btn(alice, '保存群设置').click()
+    await btn(alice, '确认邀请').waitFor()
+    assert.deepEqual((await ai(headers, 'room-list')).rooms, [])
+    await btn(alice, '确认邀请').click()
+    await msg(alice).waitFor()
+    await bob.goto(base + '/#/ai/' + id)
+    await btn(bob, '加入群聊').waitFor()
+    assert.equal(await pane(bob).getByText('采购 3 套设备').count(), 0)
+    await btn(bob, '加入群聊').click()
+    await pane(bob).getByText('采购 3 套设备', {exact:true}).waitFor()
+    await btn(bob, '退出群聊').click()
+    await bob.locator('#dialog').getByRole('button', {name:'退出',exact:true}).click()
+    await btn(bob, '新建群聊').waitFor()
+    assert.deepEqual((await ai(headers, 'room-list')).rooms, [])
+    await pane(alice).getByText(/1 人 · /).waitFor()
+    assert.deepEqual(errors, [])
+    await Promise.all(pages.map(p => p.context().close()))
+  }, {mockAI:true})
 })

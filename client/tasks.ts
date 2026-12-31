@@ -534,7 +534,13 @@ export function agentChat(id: string) {
     reasoningEffort: a.reasoningEffort,
   })
 }
-export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Persona) => void, sendOnce?: () => void) {
+export function agentEditor(
+  initial?: AgentDraft | Data,
+  activate?: (agent?: Persona) => void,
+  sendOnce?: () => void,
+  context: 'agent' | 'room' = 'agent',
+) {
+  const bot = context === 'room'
   // A feed refresh can mutate the card in place while this editor remains open.
   const a: AgentDraft | undefined = initial ? normalizeAgentDraft(initial) : undefined
   const routine = a?.trigger === 'schedule' && (!a?.id || a.routine === true)
@@ -546,7 +552,7 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
   const expected = a?.id
     ? { expectedVersion: a.version, expectedNext: a.next, expectedEnabled: a.enabled }
     : undefined
-  const name = input(a?.name || '', '例如每周项目回顾')
+  const name = input(a?.name || '', bot ? '例如成本顾问' : '例如每周项目回顾')
   const description = input(a?.description || '', '一句话介绍擅长的任务')
   const instr = elText(a?.instruction || '', '任务、输出格式和边界', 3)
   let creationId: string | undefined
@@ -724,6 +730,7 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
     ),
   )
   function submitLabel() {
+    if (bot) return '保存 Bot'
     return routine ? (isEnabled() ? '保存并启用' : '保存为暂停') : '保存代理'
   }
   let pages = new Set<string>(a?.pages || []),
@@ -812,14 +819,20 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
     const agentId = a?.id
     if (!agentId || saving || !S.team || S.team.ended) return
     confirmAction(
-      routine ? '删除定时任务？' : '删除代理？',
-      '自动任务也将停止。',
+      bot ? '删除 Bot？' : routine ? '删除定时任务？' : '删除代理？',
+      bot ? '曾使用该 Bot 的群聊会保留历史。继续讨论前需要更新群成员。' : '自动任务也将停止。',
       async () => {
         const team = S.team, page = S.pageId, peek = S.peekId
-        await ai('agent-delete', { id: agentId })
+        const actor = team.info.user.id, workspace = team.info.workspace?.id
+        const result = await ai<AgentListResponse>('agent-delete', { id: agentId })
         if (team !== S.team || team.ended || page !== S.pageId || peek !== S.peekId ||
+            actor !== team.info.user.id || workspace !== team.info.workspace?.id ||
             document.querySelector('#dialog > *,#pop > *')) return
-        await settings('代理与任务')
+        if (bot) {
+          cfg.agents = readAgentList(result).agents
+          team.refreshSidebar?.('agents')
+          activate?.()
+        } else await settings('代理与任务')
       },
       '删除',
       true,
@@ -1034,7 +1047,8 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
       submit.setAttribute('aria-label', label)
     }
     box(
-      routine ? (a?.id ? '编辑定时任务' : '安排任务') : a?.id ? '编辑代理' : '新建代理',
+      bot ? (a?.id ? '编辑 Bot' : '定制 Bot')
+        : routine ? (a?.id ? '编辑定时任务' : '安排任务') : a?.id ? '编辑代理' : '新建代理',
       [
         ...(!routine
           ? [look.node, templates, confirmTemplate]
@@ -1050,8 +1064,12 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
             )
           : null,
         a?.partialSource ? sub('临时选区、文件和受限页面不会自动加入定时任务。请核对下方的固定来源。') : null,
-        ...(routine ? [sources, opts, modelSection] : [sourceSection, modelSection]),
-        !routine && a?.subject ? sub('代理标识 · ' + a.subject) : null,
+        ...(bot ? [
+          model,
+          sub('私人群使用这里的指令。多人群会单独设置群内职责。也可以到「代理与任务」管理这个 Bot。'),
+          ...(a?.id && (a.fixed || a.members?.length || a.pages?.length || a.dbs?.length) ? [sourceSection] : []),
+        ] : routine ? [sources, opts, modelSection] : [sourceSection, modelSection]),
+        !bot && !routine && a?.subject ? sub('代理标识 · ' + a.subject) : null,
       ],
       [
         a?.id ? quiet('删除', deleteAgent) : null,

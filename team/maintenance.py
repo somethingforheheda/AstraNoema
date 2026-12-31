@@ -142,9 +142,11 @@ def _copy_workspace(src, dst, restore, vault):
         media = set(assets(doc))
         for (value,) in db.execute("SELECT data FROM versions WHERE data IS NOT NULL"):
             media.update(assets(load(zlib.decompress(value))))
-        protected = bool(
-            db.execute("SELECT 1 FROM providers UNION SELECT 1 FROM chats LIMIT 1").fetchone()
-        )
+        encrypted = [("providers", "secret"), ("chats", "data")]
+        for table in ("ai_rooms", "ai_room_posts"):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                encrypted.append((table, "data"))
+        protected = any(db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone() for table, _ in encrypted)
         protected = protected or (src / "vault.key").is_file() or (src / "VAULT_REQUIRED").is_file()
         if protected and not restore:
             (dst / "VAULT_REQUIRED").touch(mode=0o600)
@@ -156,7 +158,7 @@ def _copy_workspace(src, dst, restore, vault):
             )
             key = vault.read_bytes()
             box = Fernet(key)
-            for table, col in [("providers", "secret"), ("chats", "data")]:
+            for table, col in encrypted:
                 for (raw,) in db.execute("SELECT " + col + " FROM " + table):
                     box.decrypt(raw)
             with os.fdopen(

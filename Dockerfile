@@ -42,7 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl jq util-li
 RUN --mount=type=bind,source=requirements-team.txt,target=/requirements-team.txt \
     --mount=type=cache,target=/root/.cache/pip \
     python -m pip install --disable-pip-version-check --only-binary=:all: -r /requirements-team.txt && python -m pip check
-COPY --chmod=0444 notebook_api.py ./
+COPY --chmod=0444 notebook_api.py NOTICE.openmausbot ./
 COPY --chmod=0444 team/*.py team/zh_vectors.bin ./team/
 COPY --from=app /usr/local/bin/ /usr/local/bin/
 COPY --from=app /srv/boundless/ /srv/boundless/

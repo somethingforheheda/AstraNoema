@@ -211,7 +211,9 @@ export function aiFailure(reason: unknown) {
 }
 
 export async function stream(
-  body: GenerateRequest,
+  body: GenerateRequest | {
+    mode: 'room'; room: string; expected: number; prompt: string; target: string; turns: number; summarize: boolean
+  },
   signal: AbortSignal,
   paint: (all: string, fresh: boolean) => void,
   step?: (t: string, activity?: Record<string, unknown>) => void,
@@ -328,7 +330,7 @@ export function settings(tab = '模型服务') {
   const configRead = dialogRead(() => loadAiState('config'))
   const agentRead = dialogRead(() => loadAiState('agents'))
   const opened = tabBox(
-    ['模型服务', '技能', '个人指令', '代理与任务'],
+    ['模型服务', '技能', '个人指令', '代理与任务', ...(S.team?.info?.canCreate ? ['AI 群聊'] : [])],
     tab,
     (selected) => (selected === '代理与任务' ? selected : 'AI 与模型'),
     (selected, refresh, fresh) => aiSettingsPanel(selected, refresh, fresh, configRead, agentRead),
@@ -338,6 +340,26 @@ export function settings(tab = '模型服务') {
 }
 
 function settingsPanel(tab: string, refresh: TabRefresh) {
+  if (tab === 'AI 群聊' && S.team?.info?.canCreate) {
+    const on = cfg.defaults.botRooms === true
+    const choice = check('开启 AI 群聊', on, async enabled => {
+      await update('prefs', { defaults: { botRooms: enabled } })
+      await refresh(true)
+    })
+    return {
+      content: [
+        choice,
+        sub('每个工作区单独开启。关闭后保留群聊，其他人也会暂停访问你创建的群。'),
+        row(icon('people', 20), flex(h('strong', '', '为不同任务组队'),
+          sub('可以独自和 Bot 讨论，也可以邀请工作区成员加入。接受邀请后能查看全部群消息。'))),
+        row(icon('at', 20), flex(h('strong', '', '点名或邀请全员'),
+          sub('多人群默认只发文字。输入 @Bot 名字或选定发言人后，使用发起人的模型和额度。'))),
+        row(icon('shield', 20), flex(h('strong', '', '只分享本群文字'),
+          sub('群消息可能交给成员选择的模型。不会自动附带笔记、文件、其他对话或代理的固定来源。'))),
+      ],
+      footer: on ? action('打开 AI 群聊', () => S.team.ai.chatPage('rooms'), 'people') : undefined,
+    }
+  }
   if (tab === '个人指令') {
     const instructions = elText(
       cfg.defaults.instructions || '',

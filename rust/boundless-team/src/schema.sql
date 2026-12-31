@@ -82,6 +82,31 @@ CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY,user TEXT,name TEXT,ba
 CREATE TABLE IF NOT EXISTS ai_prefs (user TEXT PRIMARY KEY,data TEXT);
 CREATE TABLE IF NOT EXISTS skills (id TEXT PRIMARY KEY,user TEXT,name TEXT,prompt TEXT,options TEXT,edited INTEGER);
 CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY,user TEXT,name TEXT,pinned INTEGER DEFAULT 0,data BLOB,edited INTEGER);
+-- Room conversations never share the personal chat namespace. Each completed
+-- exchange is a single encrypted append. Membership changes advance revision,
+-- so posts can overlap without allowing a stale audience or role definition.
+CREATE TABLE IF NOT EXISTS ai_rooms (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, edited INTEGER NOT NULL, revision INTEGER NOT NULL, data BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_rooms_owner ON ai_rooms(owner,edited);
+CREATE TABLE IF NOT EXISTS ai_room_members (
+    room TEXT NOT NULL REFERENCES ai_rooms(id) ON DELETE CASCADE,
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    joined INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(room,user)
+);
+CREATE INDEX IF NOT EXISTS ai_rooms_user ON ai_room_members(user,room);
+CREATE TABLE IF NOT EXISTS ai_room_posts (
+    room TEXT NOT NULL REFERENCES ai_rooms(id) ON DELETE CASCADE,
+    stamp INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(room,stamp)
+);
+CREATE TRIGGER IF NOT EXISTS ai_room_revoke AFTER DELETE ON ai_room_members BEGIN
+    UPDATE ai_rooms SET revision=edited+1,edited=edited+1 WHERE id=OLD.room;
+END;
+CREATE TRIGGER IF NOT EXISTS ai_room_departure AFTER UPDATE OF kind,disabled ON users
+WHEN NEW.disabled!=0 OR NEW.kind NOT IN ('member','admin','owner') BEGIN
+    DELETE FROM ai_room_members WHERE user=NEW.id OR room IN (SELECT id FROM ai_rooms WHERE owner=NEW.id);
+END;
 CREATE TABLE IF NOT EXISTS portrait_images (
     user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     version TEXT NOT NULL, png BLOB NOT NULL

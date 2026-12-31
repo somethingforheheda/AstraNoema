@@ -10,7 +10,7 @@ import { chatTransport, loadChat } from './chat-api'
 import { chatFeed } from './chat-feed'
 import { chatDrafts, historyDialog, lastChat, rememberChat } from './chat-history'
 import { ChatInput, type ChatOptions } from './chat-input'
-import { ChatSession } from './chat-session'
+import { ChatSession, chatOwner } from './chat-session'
 import { chatToolbar } from './chat-toolbar'
 import { openingFocus } from './chat-view'
 import { previewStage } from './draft'
@@ -52,6 +52,10 @@ export function chatPage(id = '', fromHistory = false, options: ChatOptions = {}
   if (!fromHistory && location.hash !== hash) {
     if (inChatPage()) history.replaceState(history.state, '', hash)
     else history.pushState({ boundlessBack: true, chatReturn: location.hash || '#/' }, '', hash)
+  }
+  if (id === 'rooms' || id.startsWith('room-')) {
+    void roomPage(id).catch(fail)
+    return
   }
   void chat(undefined, { ...options, full: true, id }).catch(fail)
 }
@@ -110,6 +114,34 @@ function chatLayout(full: () => boolean) {
     })
   })
   return { pane, content, bottom, heading, place, get full() { return full() } }
+}
+
+async function roomPage(id: string) {
+  closeModal()
+  dismiss()
+  const owner = chatOwner()
+  const view = chatLayout(() => true)
+  view.heading.textContent = 'AI 群聊'
+  view.pane.classList.add('bl-rooms')
+  const close = new AbortController()
+  const live = () => !close.signal.aborted && owner.current() && paneLive(view.pane)
+  const leave = () => close.abort()
+  view.pane.addEventListener('bl:closing', leave, { once: true })
+  window.addEventListener('bl:end', leave, { signal: close.signal })
+  document.addEventListener('bl:clear-chat-drafts', leave, { signal: close.signal })
+  enterPane(view.pane, () => view.place(true, [
+    ib('comment', '普通对话', () => chatPage()),
+    ib('settings', 'AI 群聊设置', () => settings('AI 群聊')),
+  ]))
+  view.content.append(sub('正在打开群聊…'))
+  try {
+    const [module] = await Promise.all([import('./bot-rooms'), update()])
+    if (live()) await module.openRooms({ ...view, live, signal: close.signal }, id)
+  } catch (error) {
+    if (!live()) return
+    view.content.replaceChildren(sub('无法打开群聊'), btn('people', '返回群聊列表', () => chatPage('rooms')))
+    fail(error)
+  }
 }
 
 export async function chat(sel?: Selection, options: ChatOptions = {}) {

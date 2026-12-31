@@ -43,7 +43,7 @@ storage-indexeddb.mjs transfer.test.ts transfer.test.js transfer-compat.test.ts 
 transfer-boundary.test.ts transfer-boundary.test.js view-filters.test.ts view-filters.test.js
 virtual-engine.test.ts virtual-engine.test.js containers_check.py test_team_container.py test_release.py
 """.split()
-RUNTIME = {'notebook_api.py', 'requirements-team.txt', 'LICENSE'}
+RUNTIME = {'notebook_api.py', 'requirements-team.txt', 'LICENSE', 'NOTICE.openmausbot'}
 SOURCE = {'.github/workflows/ci.yml', 'README.md', 'README.en.md', 'CHANGELOG.md',
           'SECURITY.md', 'CONTRIBUTING.md', '.gitignore', '.dockerignore', 'Dockerfile', 'compose.yaml',
           'package.json', 'media_store.py', 'boundless.py', 'ops/__init__.py', 'ops/team-container.sh',
@@ -51,6 +51,7 @@ SOURCE = {'.github/workflows/ci.yml', 'README.md', 'README.en.md', 'CHANGELOG.md
           'ops/standalone.py', 'ops/boundless-nginx.conf.example'}
 
 TEAM = """
+bot_rooms.py room_routing.py room_store.py
 site_registry.py __init__.py skills.py skill_files.py shared_agents.py access.py agent_graph.py agent_model.py
 agents.py ai.py ai_edits.py ai_review.py automation.py calendar_feed.py chat_trace.py conversation.py core.py extraction.py http.py
 worker.py inline_refs.py maintenance.py page_design.py pdf_evidence.py portraits.py providers.py retrieval.py
@@ -62,7 +63,7 @@ auth-form.ts register.ts site-admin.ts site-admin.css site-data.ts storage-audit
 publish-preview.ts publish-preview.css
 asset-session.ts asset-retention.ts asset-policy.ts asset-bridge.ts asset-client.ts asset-preload.ts asset-sources.ts asset-contract.ts asset-db.ts asset-pump.ts asset-http.ts
 cache-panel.ts cache-panel-contract.ts cache-panel.css database-style.ts
-chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
+bot-rooms.ts bot-rooms.css chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
 sync-session.ts sync-rebase.ts teamspace-recovery.ts sync-teamspace.ts sync-merge.ts sync-transport.ts live-pool.ts live-worker.ts y-document.ts sync-history.ts
 ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts cache-access.ts indexed-db.ts team-cache.ts recovery.ts mount.ts workspace.ts page-queue.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-cache.ts search-positions.ts search-core.ts search-worker.ts search.ts
 mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts ocr-worker.ts typst-worker.ts typst-preview.ts typst-libs.d.ts pdf-libs.d.ts pdf-render.ts pdf-worker.ts pdf-evidence.ts pdf-reader.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
@@ -80,7 +81,7 @@ test_workspace_usage.py test_workspace_lifecycle.py test_concurrent_order.py tes
 tasks.test.mjs test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts editor-fixture.ts
 widget-behavior.ts test_parity_harness.py cache.test.mjs interactions.test.mjs client.test.ts client.test.mjs
 sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py
-test_mcp_writes.py test_page_layout.py test_gallery_covers.py test_mcp_history.py test_shared_agents.py
+test_mcp_writes.py test_page_layout.py test_gallery_covers.py test_mcp_history.py test_shared_agents.py test_bot_rooms.py
 test_tool_policy.py test_ai.py test_calendar_feed.py test_retrieval.py test_pdf_evidence.py test_agent_graph.py test_chat_trace.py
 test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_policies.py test_access_paths.py
 test_transport.py test_workspace.py test_workspaces.py native.py quota_assertions.py worker_fixture.py

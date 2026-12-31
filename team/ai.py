@@ -11,7 +11,7 @@ from starlette.routing import Route
 
 import notebook_api as notes
 
-from . import shared_agents, skills
+from . import bot_rooms, room_store, shared_agents, skills
 from .access import Scope
 from .agents import (
     Proposal,
@@ -103,6 +103,7 @@ def chat_list(db, u):
 
 
 def chat_get(site, db, u, key):
+    need(not room_store.is_room(key), "请从 AI 群聊打开此对话", 422)
     r = db.execute("SELECT * FROM chats WHERE id=? AND user=?", (key, u.id)).fetchone()
     need(r)
     return site.open(r["data"])
@@ -125,6 +126,10 @@ def store_chat(site, db, u, key, query, answer, *, new_id=None):
 
 
 def local(site, db, u, cmd, m):
+    if isinstance(cmd, str) and cmd.startswith("room-"):
+        return bot_rooms.manage(site, db, u, cmd, m)
+    if cmd in ("edit-chat", "delete-chat"):
+        need(not room_store.is_room(m.get("id")), "请从 AI 群聊管理此对话", 422)
     # File interchange only transforms the draft. A separate, explicit save
     # checks authorship and resolves recipients against this workspace.
     if cmd == "skill-import":
@@ -229,10 +234,13 @@ def local(site, db, u, cmd, m):
         "未知操作",
         400,
     )
+    config = prefs(site, db, u, cmd, m)
     return {
-        **prefs(site, db, u, cmd, m),
+        **config,
         "skills": skill_items(db, u),
         "chats": chat_list(db, u),
+        **({"rooms": room_store.rooms(db, u), "roomBots": bot_rooms.BUILTINS}
+           if u.member and config["defaults"].get("botRooms") is True else {}),
         "agents": list_agents(db, u),
         "reviewModes": ["readonly", "ask"] if not u.member else ["readonly", "ask", "review"],
     }
@@ -840,14 +848,20 @@ async def endpoint(r):
     cmd = m.get("action")
     # Only Rust may resolve a proposal, undo a change or edit notebook content.
     need(cmd not in ("approve", "discard", "undo", "remove-saved-line"))
-    with site.db(True) as db:
+    with site.db(cmd not in ("room-get", "room-list")) as db:
         u = who(db, r)
         need(not u.public and not u.sid.startswith("api:"))
         if cmd in ("models", "test", "generate"):
             site.limits.rate(("model", u.id), 100)
             if cmd == "generate":
                 kind = m.get("mode", "writing")
+                if kind == "room":
+                    turn = bot_rooms.Round(site, db, u, m, r.headers.get("x-boundless-run"))
+                    return StreamingResponse(
+                        turn.execute(r), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"},
+                    )
                 need(kind in ("chat", "writing", "agent"))
+                need(not room_store.is_room(m.get("chat")), "请从 AI 群聊打开此对话", 422)
                 attempt = Attempt.begin(db, u, m, kind) if m.get("remember") else None
                 headers = {HEADER: attempt.chat} if attempt else {}
                 try:

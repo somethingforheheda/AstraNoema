@@ -2,6 +2,7 @@
 **
 !Dockerfile
 !LICENSE
+!NOTICE.openmausbot
 !package.json
 !package-lock.json
 !tsconfig.json
@@ -92,6 +93,9 @@
 !team/ai_edits.py
 !team/ai_review.py
 !team/automation.py
+!team/bot_rooms.py
+!team/room_routing.py
+!team/room_store.py
 !team/calendar_feed.py
 !team/chat_trace.py
 !team/conversation.py

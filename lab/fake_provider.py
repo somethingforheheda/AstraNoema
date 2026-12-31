@@ -59,6 +59,26 @@ def helper_report(messages):
         return "独立报告 · " + messages[-1]["content"]
 
 
+def room_report(messages):
+    if not messages or messages[0].get("role") != "system":
+        return
+    system = messages[0]["content"]
+    if not isinstance(system, str):
+        return
+    if system.startswith("Select the responder for new_message"):
+        options = json.loads(messages[-1]["content"])["options"]
+        return json.dumps({"choice": next(iter(options)), "pTop": 0.9})
+    if system.startswith("你是星念笔记 AI 群聊中的一位 Bot"):
+        data = json.loads(messages[-1]["content"])
+        if data["summary"]:
+            return "讨论小结：先小范围试行，再根据反馈决定是否推广。"
+        if "潜在风险" in system:
+            return "试行前应约定停止条件，避免范围持续扩大。"
+        if "撰写" in system:
+            return "建议写清负责人、试行期限和反馈方式。"
+        return "可以先做一次小范围试行，记录投入和效果。"
+
+
 class Fake:
     def __init__(self, step_delay=0):
         self.calls = []
@@ -89,7 +109,7 @@ class Fake:
             summary = "最高强度的测试回答。"
         elif step and current:
             summary = "已整理整页排版预览，保留原文和链接。"
-        report = helper_report(request["input"])
+        report = helper_report(request["input"]) or room_report(request["input"])
         reports = [m["output"] for m in request["input"] if m.get("type") == "function_call_output"
                    and "独立报告" in m["output"]]
         if report or delegates:
@@ -246,7 +266,7 @@ class Fake:
             yield self.response_reply(obj)
             return
         msgs = obj["messages"]
-        if report := helper_report(msgs):
+        if report := helper_report(msgs) or room_report(msgs):
             if self.step_delay:
                 await asyncio.sleep(self.step_delay)
             yield httpcore.Response(200, content=wire(response({"role": "assistant", "content": report})))

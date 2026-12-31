@@ -691,6 +691,8 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
       section.add = () => ai.chatPage()
       section.entries = cfg.chats.map(c => () =>
         btn(c.pinned ? 'star' : 'comment', c.name || L('新对话', 'New chat'), () => ai.chatPage(c.id), 'nav-btn'))
+      if (cfg.defaults.botRooms && S.team.info.canCreate)
+        section.entries.unshift(() => btn('people', L('AI 群聊', 'AI group chat'), () => ai.chatPage('rooms'), 'nav-btn'))
       break
     case 'agents':
       section.open = () => ai.agents()

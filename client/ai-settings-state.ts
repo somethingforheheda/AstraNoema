@@ -5,7 +5,10 @@ import type { ChatModel } from './chat-drafts'
 import type { Skill, SkillDraft } from './skill-model'
 
 export type ChatSummary = { id: string; name: string; pinned?: boolean | 0 | 1; edited?: number }
+export type RoomSummary = {id:string; name:string; owner:string; host:string; role:'owner' | 'member' | 'invited'; edited:number}
+export type RoomBot = {name: string; avatar?: string; description?: string}
 type Defaults = Record<string, unknown> & {
+  botRooms?: boolean
   agent?: ChatModel
   chat?: ChatModel
   dailyLimit?: number
@@ -18,6 +21,8 @@ type Settings = {
   defaults: Defaults
   skills: Skill[]
   chats: ChatSummary[]
+  rooms?: RoomSummary[]
+  roomBots?: Record<string, RoomBot>
   agents: Persona[]
   reviewModes?: string[]
   usage?: number
@@ -47,6 +52,10 @@ export const chatSettings = () => startup ?? update()
 // All write routes respond with the entire settings document. Keep unrelated
 // domains intact, including an agent list refreshed by a different dialog.
 function publish(action: 'settings' | Edit[0], data: Settings, agents: Persona[]) {
+  if (action === 'settings' || action === 'prefs' || action === 'provider' || action === 'delete-provider') {
+    cfg.rooms = data.rooms
+    cfg.roomBots = data.roomBots
+  }
   switch (action) {
     case 'settings':
       if (cfg.agents === agents) cfg.agents = data.agents

@@ -240,6 +240,49 @@ def test_interactive_subagents_share_the_account_and_do_not_edit(models, mode, w
     assert "独立报告 ·" not in str(saved)
 
 
+def test_room_with_private_worker_keeps_each_speaker_and_meters_the_summary(models):
+    _, client, _, _ = models
+    before = post(client, "sync")
+    request(client, "prefs", defaults={"botRooms": True})
+    group = request(client, "room-save", name="审稿组", members=["bot-analyst", "bot-writer"],
+                    leader="bot-analyst")
+    first = request(client, "generate", mode="room", room=group["id"], expected=group["edited"],
+                    prompt="@全员 讨论试行计划", summarize=True)[-1]
+    assert "finished" in first, first
+    result = first["finished"]
+    assert result["calls"] == 3
+    assert [m.get("bot") for m in result["messages"]] == [None, "bot-analyst", "bot-writer", "bot-analyst"]
+    assert result["messages"][-1]["summary"] and "讨论小结" in result["messages"][-1]["text"]
+    saved = request(client, "room-get", id=group["id"])
+    assert saved["messages"] == result["messages"]
+    assert request(client, "settings")["usage"] == 3 and post(client, "sync")["rev"] == before["rev"]
+
+
+def test_shared_room_membership_with_separate_worker(models):
+    app, owner, _, _ = models
+    peer = add(app, owner, "participant")
+    for c in (owner, peer):
+        request(c, "prefs", defaults={"botRooms": True})
+    user = post(peer, "me")["user"]["id"]
+    form = dict(name="产品讨论", members=["bot-analyst", "bot-reviewer"], leader="bot-reviewer")
+    key = request(owner, "room-save", **form, humans=[user])["id"]
+    request(peer, "room-get", 404, id=key)
+    request(peer, "room-join", id=key)
+    view = request(peer, "room-get", id=key)
+    human = request(peer, "room-post", id=key, expected=view["edited"], prompt="请复核")
+    assert human["messages"][0]["user"] == user
+    assert request(owner, "room-get", id=key, since=view["edited"])["messages"] == human["messages"]
+    request(peer, "provider", name="Peer", base="https://provider.example/v1", secret="demo-research",
+            models=["quill"], defaults={"agent": {"model": "quill"}})
+    reply = request(peer, "generate", mode="room", room=key, expected=human["edited"],
+                    prompt="@审阅 检查上面的讨论")[-1]["finished"]
+    assert reply["calls"] == 1 and reply["messages"][-1]["bot"] == "bot-reviewer"
+    assert request(owner, "settings")["usage"] == 0 and request(peer, "settings")["usage"] == 1
+    request(owner, "room-save", id=key, **form, expected=reply["edited"], humans=[])
+    request(peer, "room-get", 404, id=key, since=reply["edited"])
+    assert request(peer, "room-list")["rooms"] == []
+
+
 def test_worker_sees_live_edits_and_notifies_on_commit(models):
     app, browser, _, _ = models
     pid = post(browser, "sync")["doc"]["home"]

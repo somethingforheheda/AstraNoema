@@ -107,6 +107,7 @@ function groupTitle(group: NavEntry['group']) {
 
 function aiSubTabLabel(name: string) {
   if (name === '模型服务') return L('模型服务', 'Models')
+  if (name === 'AI 群聊') return L('AI 群聊', 'AI group chat')
   if (name === '技能') return L('技能', 'Skills')
   if (name === '个人指令') return L('个人指令', 'Instructions')
   if (name === '代理与任务') return L('代理与任务', 'Agents & tasks')
@@ -127,7 +128,7 @@ function setRow(heading: string, desc: string, control: Child) {
 
 function normalizeTab(raw?: string): { tab: SettingsTab; aiTab?: string } {
   if (!raw) return { tab: lastSettingsTab }
-  if (['模型服务', '技能', '个人指令', '代理与任务'].includes(raw)) {
+  if (['模型服务', '技能', '个人指令', '代理与任务', 'AI 群聊'].includes(raw)) {
     return { tab: 'AI 与模型', aiTab: raw }
   }
   const map: Record<string, SettingsTab> = {
@@ -1336,7 +1337,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       subtitle: '配置模型服务商、默认模型、技能、个人指令与自动代理',
       subtitleEn: 'Configure model providers, default models, skills, instructions, and agents',
       glyph: 'bulb',
-      keywords: 'ai 模型 供应商 api key 技能 个人指令 代理 任务 语音 提示词 models providers skills instructions agents routines',
+      keywords: 'ai 模型 供应商 api key 技能 个人指令 代理 任务 语音 提示词 群聊 Bot models providers skills instructions agents routines',
     },
     {
       id: 'MCP',
@@ -1553,7 +1554,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
         'AI is disabled on this site. An administrator can enable the AI worker for this workspace.',
       )) }
       const subTabs = ['模型服务', '技能', '个人指令']
-      if (t.info.canCreate) subTabs.push('代理与任务')
+      if (t.info.canCreate) subTabs.push('代理与任务', 'AI 群聊')
       if (!subTabs.includes(currentAiTab)) currentAiTab = subTabs[0]
       const bar = div(
         'bl-set-subtabs',

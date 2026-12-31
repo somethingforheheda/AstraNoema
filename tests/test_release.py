@@ -238,6 +238,7 @@ class TestRelease(unittest.TestCase):
     def test_runtime_and_static_file(self):
         runtime=dict(manifest(runtime=True))
         for key in ['team/worker.py','notebook_api.py','team/core.py','requirements-team.txt',
+                    'team/bot_rooms.py','team/room_store.py','team/room_routing.py','NOTICE.openmausbot',
                     'public/index.html','public/boundless.svg','public/favicon.ico','public/apple-touch-icon.png','LICENSE']:
             self.assertIn(key,runtime)
         self.assertFalse(any(k.startswith(('tests/','docs/')) for k in runtime))
