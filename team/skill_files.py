@@ -5,7 +5,9 @@ import re
 import yaml
 
 from .core import Problem, digest, need
-from .skills import METADATA, PLACEMENTS, SLUG
+from .skills import METADATA, NON_TEXT, PLACEMENTS, SLUG
+from .skills import display_name as _display_name
+from .skills import skill_text as _text
 
 MAX_BYTES = 64 * 1024
 DISPLAY_NAME = "boundless.displayName"
@@ -18,7 +20,6 @@ LABELS = {
 }
 HEADER_KEYS = {"name", "metadata", *LABELS}
 BOUNDARY = re.compile(r"^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE)
-NON_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 STRING = yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG
 
 
@@ -38,25 +39,12 @@ class _HeaderLoader(yaml.SafeLoader):
             self.depth -= 1
 
 
-def _text(value, label, limit):
-    need(isinstance(value, str) and value.strip(), f"请填写{label}，内容必须是非空文本", 422)
-    need(len(value) <= limit, f"{label}不能超过 {limit} 个字符", 422)
-    need(not NON_TEXT.search(value), f"{label}含有无效文本字符", 422)
-    return value
-
-
 def _file(source):
     need(isinstance(source, str), "请提供 UTF-8 编码的 SKILL.md 文本", 422)
     need(len(source) <= MAX_BYTES, "SKILL.md 不能超过 64 KiB", 413)
     need(not NON_TEXT.search(source), "SKILL.md 含有无效文本字符", 422)
     need(len(source.encode("utf-8")) <= MAX_BYTES, "SKILL.md 不能超过 64 KiB", 413)
     return source
-
-
-def _display_name(value):
-    name = _text(value, "技能名称", 70)
-    need("\r" not in name and "\n" not in name, "技能名称仅支持单行文本", 422)
-    return name
 
 
 def _slug(value):

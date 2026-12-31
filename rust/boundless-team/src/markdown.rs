@@ -42,6 +42,38 @@ fn inline(s: &str) -> String {
 pub fn block(kind: &str, html: &str) -> J {
     json!({"id":id(),"type":kind,"html":html})
 }
+// Match markdownCells in web/markdown-inline.ts, including empty edge cells.
+fn table_row(line: &str) -> Vec<String> {
+    static SPECIAL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\\(?:[\\|]|<br\s*/?>)|<br\s*/?>|\|").unwrap());
+    let row = line.trim().strip_prefix('|').unwrap_or(line);
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut pos = 0;
+    for m in SPECIAL.find_iter(row) {
+        cell += &row[pos..m.start()];
+        match m.as_str() {
+            "|" => {
+                cells.push(inline(cell.trim_matches([' ', '\t'])));
+                cell.clear();
+            }
+            escaped if escaped.starts_with('\\') => cell += &escaped[1..],
+            _ => cell.push('\n'),
+        }
+        pos = m.end();
+    }
+    if pos != row.len() || !cell.is_empty() || cells.is_empty() {
+        cell += &row[pos..];
+        cells.push(inline(cell.trim_matches([' ', '\t'])));
+    }
+    cells
+}
+fn table_markdown(html: &str) -> String {
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\\|]|<br\s*/?>").unwrap());
+    ESCAPE
+        .replace_all(&text_md(html), r"\$0")
+        .replace('\n', "<br>")
+}
 fn expand_tabs_2(original: &str) -> String {
     let mut expanded = String::with_capacity(original.len());
     let mut n = 0;
@@ -169,16 +201,7 @@ pub fn blocks(source: &str) -> Result<Vec<J>> {
             while let Some(v) = lines.next_if(|s| s.trim_start().starts_with('|')) {
                 rows.push(v);
             }
-            let mut cells = rows
-                .iter()
-                .map(|s| {
-                    s.trim()
-                        .trim_matches('|')
-                        .split('|')
-                        .map(|x| inline(x.trim()))
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>();
+            let mut cells = rows.iter().map(|s| table_row(s)).collect::<Vec<_>>();
             let width = cells.iter().map(Vec::len).max().unwrap_or(1);
             ensure(
                 cells.len().saturating_mul(width) <= 1_000_000,
@@ -369,7 +392,7 @@ pub fn block_md(doc: &J, b: &J) -> String {
                         "| {} |",
                         r.items()
                             .iter()
-                            .map(|x| text_md(x.s()).replace('|', "\\|").replace('\n', "<br>"))
+                            .map(|x| table_markdown(x.s()))
                             .collect::<Vec<_>>()
                             .join(" | ")
                     )

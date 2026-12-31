@@ -1,8 +1,9 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, viewOwner, afterPageSave} from './state.js'
-import {activeDatabase, activeRelationTarget, assignablePerson, personMatcher, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, mirrorOccupied, renameOption, removeColumn, reconcileViewColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
+import {activeDatabase, activeRelationTarget, assignablePerson, personMatcher, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, mirrorOccupied, renameOption, removeColumn, reconcileViewColumn, setViewGroup, allViews, dayRange, dayKey, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
+import {formattedDate, numberLabel} from './db-query.js'
 import {clockPart, reversedRange} from './calendar-range.js'
 import {compileFormula, analyzeFormula, renameFormulaReferences, functionCatalog, inspectFormulaCaret} from './formula.js'
 import {$, h, div, span, btn, ib, grow, icon, input, field, select, checkbox, pageIcon, tag, item, label, line, note, toggle, modal, modalHead, closeModal, pop, dismiss, pos, confirmAction, toast, copyText, L, pref, stop, submenu} from './ui.js'
@@ -181,21 +182,7 @@ function uniqueName(db, desired, ignore) {
   return s;
 }
 function dateLabel(raw, c) {
-  if (!raw) return "";
-  return dayRange(raw).filter(Boolean).map((part) => {
-    const str = String(part);
-    const clock = clockPart(str);
-    const moment = new Date(str.slice(0, 10) + (clock || "T00:00:00"));
-    if (isNaN(+moment)) return str;
-    const timed = clock.startsWith("T");
-    const lang = L("zh-CN", "en-US");
-    const fmt = c?.dateFormat || "long";
-    const key = dayKey(moment);
-    let text = fmt === "short" ? key : moment.toLocaleDateString(lang, { year: "numeric", month: "short", day: "numeric" });
-    if (fmt === "relative") text = key === dayKey() ? L("\u4ECA\u5929", "Today") : key === plusDays(1) ? L("\u660E\u5929", "Tomorrow") : key === plusDays(-1) ? L("\u6628\u5929", "Yesterday") : text;
-    if (timed) text += " " + moment.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", hour12: false });
-    return text;
-  }).join(" \u2192 ");
+  return formattedDate(raw, c?.dateFormat, pref.lang);
 }
 function linkNode(v, type) {
   const url = type === "url" ? safeURL(v) : type === "email" ? "mailto:" + encodeURIComponent(v) : "tel:" + v.replace(/[^\d+]/g, "");
@@ -210,18 +197,7 @@ function linkNode(v, type) {
   return h("a", { class: "data-url truncate", href: url, target: "_blank", rel: "noopener noreferrer", "data-tip": v, onclick: (e) => e.stopPropagation() }, content);
 }
 function formatNumber(v, c) {
-  if (typeof v !== "number") return stringify(v);
-  const fmt = c?.format || "plain";
-  if (fmt === "plain") return String(v);
-  const opts = { maximumFractionDigits: 4 };
-  if (fmt === "percent") opts.style = "percent";
-  if (["CNY", "USD", "EUR", "JPY", "GBP"].includes(fmt)) {
-    opts.style = "currency";
-    opts.currency = fmt;
-  }
-  const formatter = new Intl.NumberFormat(L("zh-CN", "en-US"), opts);
-  const text = formatter.format(v === 0 ? 0 : v);
-  return v < 0 && v > -1 && !/[1-9]/.test(text) ? formatter.format(0) : text;
+  return typeof v === "number" ? numberLabel(v, c?.format, pref.lang) : stringify(v);
 }
 const stringValues = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
 const mediaValues = (v) => Array.isArray(v) && v.every((x) => x && typeof x === "object");
@@ -1657,14 +1633,8 @@ function columnMenu(ctx, c, target) {
     order.some((s) => s.col === c.id) ? item("x", L("\u79FB\u9664\u6392\u5E8F", "Remove sort"), () => S.applySorts?.(ctx, order.filter((s) => s.col !== c.id))) : null
   ];
   const group = () => !dbCtx ? [] : [
-    item(typeIcon(c), L("\u6309\u300C", "Group by \u201C") + c.name + L("\u300D\u5206\u7EC4", "\u201D"), () => runConfig(dbCtx, c.id, (live, liveCol) => {
-      live.v.group = liveCol.id;
-      live.v.collapsed = [];
-    }), checked(dbCtx.v.group === c.id)),
-    dbCtx.v.group ? item("x", L("\u53D6\u6D88\u5206\u7EC4", "Remove grouping"), () => runConfig(dbCtx, null, (live) => {
-      live.v.group = "";
-      live.v.collapsed = [];
-    })) : null,
+    item(typeIcon(c), L("\u6309\u300C", "Group by \u201C") + c.name + L("\u300D\u5206\u7EC4", "\u201D"), () => runConfig(dbCtx, c.id, (live, liveCol) => setViewGroup(live.v, liveCol.id)), checked(dbCtx.v.group === c.id)),
+    dbCtx.v.group ? item("x", L("\u53D6\u6D88\u5206\u7EC4", "Remove grouping"), () => runConfig(dbCtx, null, (live) => setViewGroup(live.v, ""))) : null,
     line(),
     item("group", L("\u5206\u7EC4\u8BBE\u7F6E", "Group settings"), () => S.groups?.(dbCtx, r), icon("right", 14))
   ];

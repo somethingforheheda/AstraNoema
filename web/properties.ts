@@ -2,9 +2,10 @@ import type {Anchor,DatabaseContext,DatabaseView,PropertyContext,RecordContext,V
 import type {Column,ColumnOption,Database,MediaRef,NotebookDoc,Page} from './types.js'
 import type {CellOrigin,ChildNodeInput,ElementProps,RectLike,UIElement} from './ui.js'
 import {S,change,title,viewOwner,afterPageSave} from './state.js'
-import {activeDatabase,activeRelationTarget,assignablePerson,personMatcher,cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,mirrorOccupied,renameOption,removeColumn,reconcileViewColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
+import {activeDatabase,activeRelationTarget,assignablePerson,personMatcher,cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,mirrorOccupied,renameOption,removeColumn,reconcileViewColumn,setViewGroup,allViews,dayRange,dayKey,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
+import {formattedDate,numberLabel} from './db-query.js'
 import {clockPart,reversedRange} from './calendar-range.js'
 import {compileFormula,analyzeFormula,renameFormulaReferences,functionCatalog,inspectFormulaCaret} from './formula.js'
 import {$,h,div,span,btn,ib,grow,icon,input,field,select,checkbox,pageIcon,tag,item,label,line,note,toggle,modal,modalHead,closeModal,pop,dismiss,pos,confirmAction,toast,copyText,L,pref,stop,submenu} from './ui.js'
@@ -227,21 +228,7 @@ export function uniqueName(db:Pick<Database,'columns'>,desired:string,ignore?:Co
   return s
 }
 export function dateLabel(raw:unknown,c?:Column|{dateFormat:string}){
-  if(!raw)return ''
-  return dayRange(raw).filter(Boolean).map((part:unknown)=>{
-    const str=String(part)
-    const clock=clockPart(str)
-    const moment=new Date(str.slice(0,10)+(clock||'T00:00:00'))
-    if(isNaN(+moment))return str
-    const timed=clock.startsWith('T')
-    const lang=L('zh-CN','en-US')
-    const fmt=c?.dateFormat||'long'
-    const key=dayKey(moment)
-    let text=fmt==='short'?key:moment.toLocaleDateString(lang,{year:'numeric',month:'short',day:'numeric'})
-    if(fmt==='relative')text=key===dayKey()?L('今天','Today'):key===plusDays(1)?L('明天','Tomorrow'):key===plusDays(-1)?L('昨天','Yesterday'):text
-    if(timed)text+=' '+moment.toLocaleTimeString(lang,{hour:'2-digit',minute:'2-digit',hour12:false})
-    return text
-  }).join(' → ')
+  return formattedDate(raw,c?.dateFormat,pref.lang)
 }
 function linkNode(v:string,type:string){
   const url=type==='url'?safeURL(v):type==='email'?'mailto:'+encodeURIComponent(v):'tel:'+v.replace(/[^\d+]/g,'')
@@ -256,16 +243,7 @@ function linkNode(v:string,type:string){
   return h('a',{class:'data-url truncate',href:url,target:'_blank',rel:'noopener noreferrer','data-tip':v,onclick:(e:MouseEvent)=>e.stopPropagation()},content)
 }
 export function formatNumber(v:unknown,c?:Column){
-  if(typeof v!=='number')return stringify(v)
-  const fmt=c?.format||'plain'
-  if(fmt==='plain')return String(v)
-  const opts: Intl.NumberFormatOptions = {maximumFractionDigits:4}
-  if(fmt==='percent')opts.style='percent'
-  if(['CNY','USD','EUR','JPY','GBP'].includes(fmt)){opts.style='currency';opts.currency=fmt}
-  const formatter=new Intl.NumberFormat(L('zh-CN','en-US'),opts)
-  const text=formatter.format(v===0?0:v)
-  // A small negative can also round to zero at the current display precision.
-  return v<0&&v>-1&&!/[1-9]/.test(text)?formatter.format(0):text
+  return typeof v==='number'?numberLabel(v,c?.format,pref.lang):stringify(v)
 }
 const stringValues=(v:unknown):v is string[]=>Array.isArray(v)&&v.every(x=>typeof x==='string')
 const mediaValues=(v:unknown):v is MediaRef[]=>Array.isArray(v)&&v.every(x=>x&&typeof x==='object')
@@ -1452,8 +1430,8 @@ export function columnMenu(ctx:PropertyContext,c:Column,target:Target){
     order.some(s=>s.col===c.id)?item('x',L('移除排序','Remove sort'),()=>S.applySorts?.(ctx,order.filter(s=>s.col!==c.id))):null
   ]
   const group=()=>!dbCtx?[]:[
-    item(typeIcon(c),L('按「','Group by “')+c.name+L('」分组','”'),()=>runConfig(dbCtx,c.id,(live,liveCol)=>{live.v.group=liveCol.id;live.v.collapsed=[]}),checked(dbCtx.v.group===c.id)),
-    dbCtx.v.group?item('x',L('取消分组','Remove grouping'),()=>runConfig(dbCtx,null,live=>{live.v.group='';live.v.collapsed=[]})):null,
+    item(typeIcon(c),L('按「','Group by “')+c.name+L('」分组','”'),()=>runConfig(dbCtx,c.id,(live,liveCol)=>setViewGroup(live.v,liveCol.id)),checked(dbCtx.v.group===c.id)),
+    dbCtx.v.group?item('x',L('取消分组','Remove grouping'),()=>runConfig(dbCtx,null,live=>setViewGroup(live.v,''))):null,
     line(),item('group',L('分组设置','Group settings'),()=>S.groups?.(dbCtx,r),icon('right',14))
   ]
   const hiddenCount=dbCtx?db.columns.filter(col=>col.type!=='title'&&dbCtx.v.hidden.includes(col.id)).length:0

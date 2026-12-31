@@ -3,7 +3,7 @@
 use crate::{
     common::*,
     markdown::{block, id, new_page},
-    tool_api::{col, meta_page, page, record_props, require, table},
+    tool_api::{col, hidden, meta_page, page, record_host, record_props, require, table},
     tool_write::add,
 };
 const COLORS: [&str; 9] = [
@@ -151,6 +151,14 @@ fn value(doc: &mut J, did: &str, c: &J, v: &J) -> Result<J> {
                 return Ok(unique(&choices));
             }
         }
+        "person" => {
+            let ids = if v.is_string() { json!([v]) } else { v.clone() };
+            require(
+                ids.is_array() && ids.items().iter().all(|id| ident(id.s())),
+                "Expected user IDs for a person property",
+            )?;
+            return Ok(unique(&ids));
+        }
         "relation" => {
             require(
                 v.is_array() && v.items().iter().all(J::is_string),
@@ -161,7 +169,12 @@ fn value(doc: &mut J, did: &str, c: &J, v: &J) -> Result<J> {
                 !c["single"].yes() || list.items().len() <= 1,
                 "Only one related page is allowed",
             )?;
+            let templates = string_set(&doc["dbs"][c["target"].s()]["templates"]);
             for id in map_strings(&list) {
+                require(
+                    !templates.contains(id) && !doc["pages"][id]["template"].yes(),
+                    "Cannot relate a template",
+                )?;
                 require(
                     page(doc, id, false, false)?["db"] == c["target"],
                     "Related record belongs to the wrong database",
@@ -191,43 +204,120 @@ fn value(doc: &mut J, did: &str, c: &J, v: &J) -> Result<J> {
     }
     Ok(v.clone())
 }
-fn write_props(doc: &mut J, p: &mut J, props: &J) -> Result<()> {
-    let did = p["db"].s().to_owned();
+fn single_mirror(doc: &J, c: &J) -> bool {
+    c["type"] == "relation"
+        && c["mirror"].yes()
+        && doc["dbs"][c["target"].s()]["columns"]
+            .items()
+            .iter()
+            .any(|back| back["id"] == c["mirror"] && back["single"].yes())
+}
+fn occupied(doc: &J, target: &str, mirror: &str, source: &str) -> bool {
+    map_strings(&doc["pages"][target]["props"][mirror]).any(|id| {
+        let other = &doc["pages"][id];
+        id != source && other.is_object() && !other["template"].yes() && !hidden(doc, other)
+    })
+}
+// A record or a whole branch can return after a reverse slot was reassigned.
+pub(crate) fn reconcile_restored(doc: &mut J, roots: &HashSet<String>) -> Result<()> {
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let mut updates = Vec::new();
+    for d in doc["dbs"].entries().values().filter(|d| !d["trash"].yes()) {
+        let links: Vec<_> = d["columns"]
+            .items()
+            .iter()
+            .filter(|c| single_mirror(doc, c))
+            .collect();
+        if links.is_empty() {
+            continue;
+        }
+        for id in map_strings(&d["order"]) {
+            let p = &doc["pages"][id];
+            if !p.is_object() || p["template"].yes() || hidden(doc, p) {
+                continue;
+            }
+            let mut ancestor = p;
+            while ancestor.is_object() && !roots.contains(ancestor["id"].s()) {
+                ancestor = &doc["pages"][ancestor["parent"].s()];
+            }
+            if !ancestor.is_object() {
+                continue;
+            }
+            for c in &links {
+                let key = c["id"].s();
+                let ids = &p["props"][key];
+                let kept: Vec<_> = ids
+                    .items()
+                    .iter()
+                    .filter(|v| !occupied(doc, v.s(), c["mirror"].s(), id))
+                    .cloned()
+                    .collect();
+                if kept.len() != ids.items().len() {
+                    page(doc, id, true, false)?;
+                    updates.push((id.to_owned(), key.to_owned(), kept));
+                }
+            }
+        }
+    }
+    for (id, key, kept) in updates {
+        doc["pages"][id]["props"][key] = J::Array(kept);
+    }
+    Ok(())
+}
+fn write_props(doc: &mut J, pid: &str, props: &J) -> Result<()> {
+    let did = doc["pages"][pid]["db"].s().to_owned();
     for (k, raw) in props.entries() {
         let c = col(&doc["dbs"][&did], k)?.clone();
         let key = c["id"].s();
         let v = value(doc, &did, &c, raw)?;
         if c["type"] == "title" {
-            p["title"] = v.as_str().unwrap_or("").into();
+            doc["pages"][pid]["title"] = v.as_str().unwrap_or("").into();
             continue;
         }
         if c["type"] == "relation" && c["mirror"].yes() {
             let mirror = c["mirror"].s();
+            let single = single_mirror(doc, &c);
             let added = string_set(&v);
-            for id in map_strings(&p["props"][key])
+            let targets = map_strings(&doc["pages"][pid]["props"][key])
                 .chain(map_strings(&v))
-                .collect::<HashSet<_>>()
-            {
-                if let Some(other) = doc["pages"].get_mut(id) {
+                .map(str::to_owned)
+                .collect::<HashSet<_>>();
+            for id in targets {
+                let link = added.contains(id.as_str());
+                if single && link {
+                    require(
+                        !occupied(doc, &id, mirror, pid),
+                        "Related page is already linked",
+                    )?;
+                }
+                let Some(other) = doc["pages"].get_mut(&id) else {
+                    continue;
+                };
+                if other["template"].yes() {
+                    continue;
+                }
+                let mut list = other["props"][mirror].items().to_vec();
+                if link && single {
+                    // A trashed record no longer owns the slot.
+                    list = vec![json!(pid)];
+                } else if !link {
+                    list.retain(|x| x != pid);
+                } else if !list.iter().any(|x| x == pid) {
+                    list.push(json!(pid));
+                }
+                if list != other["props"][mirror].items() {
                     ensure(!other["locked"].yes(), 423, "Related page is locked")?;
-                    let mut list = other["props"][mirror]
-                        .items()
-                        .iter()
-                        .filter(|x| **x != p["id"])
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if added.contains(id) {
-                        list.push(p["id"].clone());
-                    }
                     other["props"][mirror] = J::Array(list);
                     other["updated"] = now().into();
                 }
             }
         }
         if v.is_null() || v == "" || v == json!([]) {
-            p["props"].drop_key(key);
+            doc["pages"][pid]["props"].drop_key(key);
         } else {
-            p["props"][key] = v;
+            doc["pages"][pid]["props"][key] = v;
         }
     }
     Ok(())
@@ -267,7 +357,8 @@ pub fn record(doc: &mut J, a: &J, create: bool) -> Result<J> {
     let d = table(doc, &did, false)?;
     let container = d["page"].s().to_owned();
     let mut p = if create {
-        page(doc, &container, true, false)?;
+        page(doc, &container, false, false)?;
+        record_host(doc, d)?;
         let mut p = new_page(a["title"].s(), "", a["markdown"].s())?;
         p.merge(json!({"parent":container,"db":did,"num":d["seq"].n()+1}));
         for c in d["columns"].items() {
@@ -295,14 +386,17 @@ pub fn record(doc: &mut J, a: &J, create: bool) -> Result<J> {
     if let Some(v) = a.get("parent_record_id") {
         parent_record(doc, &mut p, &did, v.s())?;
     }
-    write_props(doc, &mut p, &a["properties"])?;
     if !create {
         p["updated"] = now().into();
     }
+    // Publish the working row to the private document before updating links.
+    // Both sides of a self-link must read and write the same properties.
     let key = p["id"].s().to_owned();
-    let mut result = meta_page(&p);
-    result["properties"] = record_props(&doc["dbs"][&did], &p);
     doc["pages"][&key] = p;
+    write_props(doc, &key, &a["properties"])?;
+    let saved = &doc["pages"][&key];
+    let mut result = meta_page(saved);
+    result["properties"] = record_props(&doc["dbs"][&did], saved);
     Ok(result)
 }
 fn empty_view() -> J {
@@ -408,9 +502,9 @@ fn filters(doc: &J, d: &J, rules: &J) -> Result<J> {
 pub fn view(doc: &mut J, a: &J, name: &str) -> Result<J> {
     let create = name != "update_view";
     let did = a["database_id"].s();
-    let source = table(doc, did, true)?["page"].s().to_owned();
     let link = name == "link_database";
     let linked = link || a.get("page_id").is_some() || a.get("block_id").is_some();
+    let source = table(doc, did, !linked)?["page"].s().to_owned();
     let mut bid = a["block_id"].clone();
     let pid = if linked {
         require(

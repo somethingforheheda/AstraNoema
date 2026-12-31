@@ -4,7 +4,7 @@ import type {QueryOptions} from '../engine/query.js'
 import {compileFormula,executeBytecode,pageReference,getFormulaGraph,getCachedComputed,setCachedComputed,invalidateFormulaRecord,invalidateFormulaDatabase,invalidateCrossDatabaseDependents} from './formula.js'
 import {clearSlot,inheritSlot,normalizeLanes,sameLane,slotOf} from './page-layout.js'
 import {spanIndex} from './cells.js'
-import {activeFilterNodes,UNARY_FILTERS,queryDatabase,groupRows,groupRowsNested,aggregateValues,evaluateFilterMatch,getTableIndex,invalidateDatabaseIndex,invalidateRecordIndex} from './db-query.js'
+import {clockPart,activeFilterNodes,UNARY_FILTERS,queryDatabase,groupRows,groupRowsNested,aggregateValues,evaluateFilterMatch,getTableIndex,invalidateDatabaseIndex,invalidateRecordIndex} from './db-query.js'
 
 type LayoutSlot=Pick<Block,'columns'|'side'|'depth'|'columnRatio'|'columnWidths'|'columnPath'|'columnCount'>
 type GroupId=NonNullable<Block['columns']>
@@ -1314,9 +1314,7 @@ export function setCell(doc:NotebookDoc,p:Page,c:Column,v:unknown){
 }
 // Some CSV and Markdown imports separate the day and time with a space.
 // Preserve the source spelling on drag; only normalize for comparisons/UI.
-export function clockPart(stamp: string) {
-  return stamp.length <= 10 ? '' : stamp.slice(10).replace(/^ /, 'T').replace(/^T(\d):/, 'T0$1:')
-}
+export {clockPart}
 
 export function crossesMidnight(start: string, end: string) {
   if (start.length <= 10 || end.length <= 10) return false
@@ -1466,14 +1464,19 @@ export function renameOption(doc:NotebookDoc,db:Database,c:Column,old:string,nex
   invalidateDB(db,doc)
   return true
 }
+export function setViewGroup(v:View,id:string){
+  v.group=id
+  if(!id||v.subGroup===id)delete v.subGroup
+  v.collapsed=[]
+}
 export function reconcileViewColumn(v:View,id:string,type?:string){
   if(v.chartValue===id&&(!type||!['number','formula','rollup'].includes(type))){
     delete v.chartValue
     delete v.chartAgg
   }
   if(!type||type==='file'){
-    if(v.group===id)delete v.group
-    if(v.subGroup===id)delete v.subGroup
+    if(v.group===id){delete v.group;delete v.subGroup}
+    else if(v.subGroup===id)delete v.subGroup
   }
   if(v.date===id&&type!=='date')delete v.date
   if(v.preview===id&&type!=='file')delete v.preview

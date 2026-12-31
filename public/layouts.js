@@ -3,9 +3,9 @@ import {S, title, afterPageSave} from './state.js'
 import {validCardRatio} from './page-layout.js'
 import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
-import {calendarDay} from './calendar-range.js'
+import {readSpan} from './calendar-range.js'
 import {openCalendarImport} from './calendar-import.js'
-import {activeDatabase, activeRelationTarget, assignablePerson, cell, column, mirrorOccupied, viewDateColumn, empty, groupBy, dayKey, dayRange, plusDays, tagTypes, newView, readOnly, row, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
+import {activeDatabase, activeRelationTarget, assignablePerson, cell, column, mirrorOccupied, viewDateColumn, empty, groupBy, dayKey, plusDays, tagTypes, newView, readOnly, row, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
 import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, label, input, select, line, note, pop, pos, toast, L, pref, preferences, stop} from './ui.js'
 import {canEditMirror, viewChange, viewEditor, addChartMeasure, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
 import {mediaKind, previewNode, mediaPicker, fileList} from './media.js'
@@ -216,9 +216,12 @@ class VirtualLayoutHost {
     this.clearMounted();
   }
 }
+function occupiedGroup(c, key) {
+  return !!(c?.type === "relation" && key && S.doc && mirrorOccupied(S.doc, c, key));
+}
 function canAddInGroup(ctx, c, key) {
   if (!c || key === void 0) return true;
-  if (S.team?.columnLocked(ctx, c) || key && S.doc && !canEditMirror(S.doc, c, key)) return false;
+  if (S.team?.columnLocked(ctx, c) || key && S.doc && !canEditMirror(S.doc, c, key) || occupiedGroup(c, key)) return false;
   return c.type !== "person" || !key || !S.team || !!S.team.info.people?.some((p) => p.id === key && assignablePerson(p));
 }
 function groupLocked(ctx, c, key) {
@@ -227,7 +230,8 @@ function groupLocked(ctx, c, key) {
 function isRegroup(p, c, key) {
   return !!S.doc && !!c && key != null && !groupBy(S.doc, [p], c).some(([k]) => k === key);
 }
-function toastReadOnlyGroup() {
+function toastReadOnlyGroup(occupied = false) {
+  if (occupied) return toast(L("\u8BE5\u5206\u7EC4\u53EA\u80FD\u5173\u8054\u4E00\u6761\u8BB0\u5F55\uFF0C\u5DF2\u6709\u8BB0\u5F55\u5360\u7528\u3002", "This group already has its one allowed record."));
   toast(L("\u8BE5\u5206\u7EC4\u4E3A\u53EA\u8BFB\u6216\u5DF2\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u79FB\u52A8\u8BB0\u5F55\u3002", "This group is read-only or unavailable."));
 }
 function toastSortOrder(ctx) {
@@ -239,7 +243,8 @@ function groupDropInfo(ctx, source, c, key, subCol, subKey) {
   const regroupSub = isRegroup(source, subCol, subKey);
   const locked = regroupPrimary && groupLocked(ctx, c, key) || regroupSub && groupLocked(ctx, subCol, subKey);
   const fixedOrder = ctx.orderLocked || filteredView(ctx).sorts.length > 0;
-  return { key, subCol, subKey, regroupPrimary, regroupSub, regroup: regroupPrimary || regroupSub, locked, fixedOrder };
+  const occupied = locked && (regroupPrimary && occupiedGroup(c, key) || regroupSub && occupiedGroup(subCol, subKey));
+  return { key, subCol, subKey, regroupPrimary, regroupSub, regroup: regroupPrimary || regroupSub, locked, occupied, fixedOrder };
 }
 function applyRegroup(ctx, source, info) {
   if (info.regroupPrimary && info.key !== void 0) ctx.move(source, info.key);
@@ -515,7 +520,7 @@ function groupDropTarget(ctx, el, opts) {
     if (!source || source.locked) return;
     const info = groupDropInfo(ctx, source, c, key, subCol, subKey);
     if (info.locked) {
-      toastReadOnlyGroup();
+      toastReadOnlyGroup(info.occupied);
       return;
     }
     if (target && target.dataset.row === source.id && !info.regroup) return;
@@ -902,7 +907,7 @@ function calendar(ctx, timeline = false) {
   const missing = [];
   for (let i = 0; i < rows.length; i++) {
     const raw = cell(doc, rows[i], c);
-    if (empty(raw) || !timeline && !calendarDay(dayRange(raw)[0])) missing.push(rows[i]);
+    if (!readSpan(raw)) missing.push(rows[i]);
   }
   const root = div("calendar-layout" + (timeline ? " timeline-view scale-" + scaleKey : ""));
   const scalePicker = timeline ? div("timeline-scales", ["day", "week", "month", "quarter"].map((k) => {
@@ -937,13 +942,8 @@ function calendar(ctx, timeline = false) {
     const visibleRows = [];
     for (let i = 0; i < rows.length; i++) {
       const p = rows[i];
-      const [s, end] = dayRange(cell(doc, p, c));
-      if (!s) {
-        visibleRows.push(p);
-        continue;
-      }
-      const s10 = s.slice(0, 10), e10 = (end || s).slice(0, 10);
-      if (s10 <= lastDayKey && e10 >= first) visibleRows.push(p);
+      const range = readSpan(cell(doc, p, c));
+      if (!range || range.start.slice(0, 10) <= lastDayKey && range.end.slice(0, 10) >= first) visibleRows.push(p);
     }
     const renderTimelineRow = timelineRows(ctx, doc, c, root, dayKeys, todayIdx);
     const addByDay = () => !ctx.locked && !ctx.orderLocked && !S.team?.columnLocked(ctx, c);
@@ -1523,4 +1523,4 @@ function renderLayout(ctx) {
       return cards(ctx);
   }
 }
-export {applyRegroup, canAddInGroup, clearMountedForms, destroyLayout, groupDropInfo, groupLabel, groupLocked, isRegroup, refreshRecordExcerpts, renderLayout, toastReadOnlyGroup, toastSortOrder}
+export {applyRegroup, canAddInGroup, clearMountedForms, destroyLayout, groupDropInfo, groupLabel, groupLocked, isRegroup, occupiedGroup, refreshRecordExcerpts, renderLayout, toastReadOnlyGroup, toastSortOrder}

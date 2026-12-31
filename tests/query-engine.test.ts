@@ -650,3 +650,28 @@ test('date intervals accept a single endpoint and reject a reversed window, incl
     assert.deepEqual(samples.flatMap((s, i) => evaluateFilterMatch(s, due, rule) ? [i] : []), ids)
   }
 })
+
+test('search uses local timestamps, localized property labels and formula errors', () => {
+  const doc = workspace(), host = newPage('Labels')
+  doc.pages[host.id] = host
+  const amount = col('number','Amount',120,{format:'CNY'})
+  const rate = col('number','Rate',120,{format:'percent'})
+  const due = col('date','Due',120,{dateFormat:'long'})
+  const created = col('created','Created',120,{dateFormat:'short'})
+  const updated = col('updated','Updated',120,{dateFormat:'short'})
+  const error = col('formula','Error',120,{formula:'1 / 0'})
+  const db = doc.dbs[createDB(doc,host,'Labels',[col('title'),amount,rate,due,created,updated,error]).db]
+  const p = row(doc,db,'Row',{[amount.id]:12345,[rate.id]:0.5,[due.id]:'2026-06-15'})
+  p.created = new Date(2026,4,13,1,30).getTime()
+  p.updated = new Date(2026,4,14,23,45).getTime()
+  for (const q of ['2026-05-13 01:30', '2026-05-14 23:45', '2026年6月15日', '¥12,345.00',
+      '50%', '2026-06-15', '12345', '0.5', '计', '计算结果无效', '⚠']) {
+    assert.deepEqual(query(doc,db,{},q).map(x=>x.id), [p.id], q)
+  }
+  assert.equal(query(doc,db,{},'2026-05-12').length, 0)
+  assert.equal(query(doc,db,{},'Jun 15, 2026').length, 0)
+  assert.equal(query(doc,db,{},'Jun 15, 2026',{lang:'en'}).length, 1)
+  amount.format = 'USD'
+  assert.equal(query(doc,db,{},'¥12,345.00').length, 0)
+  assert.equal(query(doc,db,{},'US$12,345.00').length, 1)
+})

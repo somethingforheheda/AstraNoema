@@ -6,7 +6,7 @@ import { moveSpan, readSpan, resizeSpan } from './calendar-range.js'
 import { cell, clamp, column, matches, plusDays } from './model.js'
 import { dateLabel } from './properties.js'
 import { S, title } from './state.js'
-import { btn, div, h, pageIcon, span, stop } from './ui.js'
+import { btn, div, h, icon, L, pageIcon, span, stop } from './ui.js'
 
 export function timelineRows(
   ctx: DatabaseContext, doc: NotebookDoc, c: Column, root: HTMLElement, days: string[], today: number,
@@ -77,7 +77,8 @@ export function timelineRows(
     row.append(track)
     if (!range) return row
     const bar = h('div', {
-      class: 'time-entry', role: 'button', tabindex: 0, 'data-tip': dateLabel(raw, c),
+      class: 'time-entry', role: 'button', tabindex: 0, 'data-tip': range.invalidEnd
+        ? L('结束日期无效，请打开记录修正', 'Open this record to correct its end date') : dateLabel(raw, c),
       onclick: (ev: MouseEvent) => {
         if (!(ev.target instanceof Element && ev.target.closest('.time-handle'))) ctx.open(page)
       },
@@ -88,6 +89,7 @@ export function timelineRows(
         }
       },
     }, span('truncate', title(page)))
+    if (range.invalidEnd) bar.prepend(icon('alert', 14))
     place(bar, range)
     row.append(bar)
     if (!writable(page) || range.invalidEnd) return row

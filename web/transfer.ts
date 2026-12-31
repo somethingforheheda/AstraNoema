@@ -119,7 +119,7 @@ function liveContext(ctx: ExportContext): ExportContext{
   const active=b&&S.context?.(b.id)
   const effective=active&&active.v.id===v.id?filteredView(active):v
   const search=(b&&S.query[b.id])??ctx.search??''
-  return {...ctx,db,p,b,v,cols:visibleCols(db,v),rows:query(S.doc,db,effective,search)}
+  return {...ctx,db,p,b,v,cols:visibleCols(db,v),rows:query(S.doc,db,effective,search,{lang:pref.lang})}
 }
 function contextFor(b: TransferBlock): ExportContext|null{
   if(!S.doc||!b.db)return null
@@ -321,7 +321,7 @@ function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new S
         case 'todo':out.push('<div class="todo"'+indent+'><input type="checkbox" disabled'+(b.checked?' checked':'')+'> <span>'+html+'</span></div>');break
         case 'bullet':out.push('<div class="bullet"'+indent+'>• '+html+'</div>');break
         case 'number':out.push('<div class="bullet"'+indent+'>'+itemNum+'. '+html+'</div>');break
-        case 'toggle':out.push('<details'+(b.closed?'':' open')+' class="toggle"'+indent+'><summary>'+html+'</summary>');toggles.push(depth);break
+        case 'toggle':out.push('<details class="toggle"'+(b.closed?'':' open')+indent+'><summary>'+html+'</summary>');toggles.push(depth);break
         case 'quote':out.push('<blockquote'+indent+'>'+html+'</blockquote>');break
         case 'callout':out.push('<div class="callout"'+indent+'>'+(b.emoji?'<span>'+escHTML(b.emoji)+'</span> ':'')+html+'</div>');break
         case 'divider':out.push('<hr>');break

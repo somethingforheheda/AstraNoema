@@ -4,7 +4,7 @@ import {moveSpan, readSpan, resizeSpan} from './calendar-range.js'
 import {cell, clamp, column, matches, plusDays} from './model.js'
 import {dateLabel} from './properties.js'
 import {S, title} from './state.js'
-import {btn, div, h, pageIcon, span, stop} from './ui.js'
+import {btn, div, h, icon, L, pageIcon, span, stop} from './ui.js'
 function timelineRows(ctx, doc, c, root, days, today) {
   const { writable, current, save } = dateEditor(ctx, doc, c, root);
   const first = days[0], last = days[days.length - 1];
@@ -70,7 +70,7 @@ function timelineRows(ctx, doc, c, root, days, today) {
       class: "time-entry",
       role: "button",
       tabindex: 0,
-      "data-tip": dateLabel(raw, c),
+      "data-tip": range.invalidEnd ? L("\u7ED3\u675F\u65E5\u671F\u65E0\u6548\uFF0C\u8BF7\u6253\u5F00\u8BB0\u5F55\u4FEE\u6B63", "Open this record to correct its end date") : dateLabel(raw, c),
       onclick: (ev) => {
         if (!(ev.target instanceof Element && ev.target.closest(".time-handle"))) ctx.open(page);
       },
@@ -81,6 +81,7 @@ function timelineRows(ctx, doc, c, root, days, today) {
         }
       }
     }, span("truncate", title(page)));
+    if (range.invalidEnd) bar.prepend(icon("alert", 14));
     place(bar, range);
     row.append(bar);
     if (!writable(page) || range.invalidEnd) return row;

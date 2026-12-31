@@ -25,11 +25,12 @@ export async function tableFixture(base, browser, { fields, rows, view, extraVie
     created: now,
     updated: now,
   })
-  const columns = [['title', 'title'], ...fields].map(([id, type, options = []]) => ({
+  const columns = [['title', 'title'], ...fields].map(([id, type, options = [], settings = {}]) => ({
     id,
     name: id,
     type,
     width: 157,
+    ...settings,
     options: options.map((entry) => ({ name: entry, color: 'blue' })),
   }))
   const order = rows.map((_, i) => 'task' + i)

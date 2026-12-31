@@ -5,7 +5,9 @@ use crate::date::{
     weekday_sun0, LocalDateTime,
 };
 use crate::value::{js_round, FResult, FormulaError, Value};
-use std::collections::HashSet;
+use icu_collator::{preferences::CollationNumericOrdering, Collator, CollatorBorrowed, CollatorPreferences};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MIN_TZ_OFFSET_MIN: i32 = -720; // UTC-12:00
@@ -142,7 +144,7 @@ fn flatten_one(args: &[Value]) -> Vec<&Value> {
     let mut out = Vec::with_capacity(args.len());
     for a in args {
         if let Value::List(items) = a {
-            for item in items {
+            for item in items.iter() {
                 out.push(item);
             }
         } else {
@@ -152,14 +154,33 @@ fn flatten_one(args: &[Value]) -> Vec<&Value> {
     out
 }
 
+// Intl.NumberFormat uses halfExpand on the shortest decimal representation.
+// Shift the decimal point before rounding percentages to avoid binary ties.
+fn fixed_decimal(x: f64, digits: usize, percent: bool) -> String {
+    let raw = x.abs().to_string();
+    let (int, frac) = raw.split_once('.').unwrap_or((&raw, ""));
+    let keep = int.len() + digits + if percent { 2 } else { 0 };
+    let mut buf = [int, frac].concat().into_bytes();
+    let mut carry = buf.get(keep).is_some_and(|d| *d >= b'5');
+    buf.resize(keep, b'0');
+    for d in buf.iter_mut().rev() {
+        if !carry { break; }
+        carry = *d == b'9';
+        *d = if carry { b'0' } else { *d + 1 };
+    }
+    if carry { buf.insert(0, b'1'); }
+    let skip = buf.iter().take(buf.len() - digits - 1).take_while(|&&d| d == b'0').count();
+    if digits > 0 { buf.insert(buf.len() - digits, b'.'); }
+    buf.drain(..skip);
+    String::from_utf8(buf).expect("decimal digits")
+}
+
 fn format_number_en(x: f64, fmt: &str, digits: usize) -> String {
     let up = fmt.to_ascii_uppercase();
     let is_pct = up == "PERCENT";
     let is_curr = up.len() == 3 && up.bytes().all(|b| b.is_ascii_uppercase());
-    let val = if is_pct { x * 100.0 } else { x };
-    let negative = val.is_sign_negative() && val != 0.0;
-    let abs_val = val.abs();
-    let fixed = format!("{abs_val:.digits$}");
+    let negative = x.is_sign_negative();
+    let fixed = fixed_decimal(x, digits, is_pct);
     let (int_part, frac_part) = match fixed.split_once('.') {
         Some((i, f)) => (i, Some(f)),
         None => (fixed.as_str(), None),
@@ -184,9 +205,28 @@ fn format_number_en(x: f64, fmt: &str, digits: usize) -> String {
             "GBP" => "£",
             "JPY" => "¥",
             "CNY" => "CN¥",
+            "CAD" => "CA$",
+            "AUD" => "A$",
+            "NZD" => "NZ$",
+            "HKD" => "HK$",
+            "TWD" => "NT$",
+            "INR" => "₹",
+            "KRW" => "₩",
+            "BRL" => "R$",
+            "ILS" => "₪",
+            "MXN" => "MX$",
+            "PHP" => "₱",
+            "XCG" => "Cg.\u{a0}",
+            "VND" => "₫",
+            "XAF" => "FCFA",
+            "XCD" => "EC$",
+            "XOF" => "F\u{202f}CFA",
+            "XPF" => "CFPF",
+            "XXX" => "¤",
             other => other,
         };
-        format!("{sign}{sym}{with_commas}")
+        let space = if sym.ends_with(char::is_alphabetic) { "\u{a0}" } else { "" };
+        format!("{sign}{sym}{space}{with_commas}")
     } else if is_pct {
         format!("{sign}{with_commas}%")
     } else {
@@ -266,9 +306,9 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
                     items.len()
                 };
                 if start >= end {
-                    Ok(Value::List(Vec::new()))
+                    Ok(Value::List(Arc::from([])))
                 } else {
-                    Ok(Value::List(items[start..end].to_vec()))
+                    Ok(Value::List(Arc::from(&items[start..end])))
                 }
             }
             other => {
@@ -343,7 +383,7 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
                         other => out.push(other.clone()),
                     }
                 }
-                Ok(Value::List(out))
+                Ok(Value::List(out.into()))
             } else {
                 let mut out = String::new();
                 for a in args {
@@ -360,7 +400,7 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
             } else {
                 s.split(&sep).map(|p| Value::Str(p.to_string())).collect()
             };
-            Ok(Value::List(parts))
+            Ok(Value::List(parts.into()))
         }
         "join" => {
             let list = arg_or_null(args, 0).as_list();
@@ -393,47 +433,66 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
         }
         "sort" => {
             let mut list = arg_or_null(args, 0).as_list();
-            list.sort_by(|x, y| match (x, y) {
-                (Value::Number(a), Value::Number(b)) => a.total_cmp(b),
-                _ => x.scalar().cmp(&y.scalar()),
+            static COLLATOR: LazyLock<CollatorBorrowed<'static>> = LazyLock::new(|| {
+                let mut prefs = CollatorPreferences::from(icu_locale_core::locale!("zh-CN"));
+                prefs.numeric_ordering = Some(CollationNumericOrdering::True);
+                Collator::try_new(prefs, Default::default()).expect("compiled zh-CN data")
             });
-            Ok(Value::List(list))
+            list.sort_by(|x, y| match (x, y) {
+                (Value::Number(a), Value::Number(b)) => a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal),
+                _ => COLLATOR.compare(&x.scalar(), &y.scalar()),
+            });
+            Ok(Value::List(list.into()))
         }
         "reverse" => {
             let mut list = arg_or_null(args, 0).as_list();
             list.reverse();
-            Ok(Value::List(list))
+            Ok(Value::List(list.into()))
         }
         "flat" => {
             let list = arg_or_null(args, 0).as_list();
             let mut out = Vec::new();
             for item in list {
                 match item {
-                    Value::List(inner) => out.extend(inner),
+                    Value::List(inner) => out.extend(inner.iter().cloned()),
                     other => out.push(other),
                 }
             }
-            Ok(Value::List(out))
+            Ok(Value::List(out.into()))
         }
         "first" => Ok(arg_or_null(args, 0).as_list().into_iter().next().unwrap_or(Value::Null)),
         "last" => Ok(arg_or_null(args, 0).as_list().into_iter().last().unwrap_or(Value::Null)),
         "unique" => {
             let list = arg_or_null(args, 0).as_list();
-            let mut seen: HashSet<String> = HashSet::new();
+            // JS Map keeps the first position but the last value for a key.
+            #[derive(PartialEq, Eq, Hash)]
+            enum Key<'a> {
+                Null,
+                Bool(bool),
+                Num(u64),
+                Text(&'a str),
+                List(*const [Value]),
+                Range(*const str),
+            }
+            let mut positions = HashMap::new();
             let mut out = Vec::new();
-            for item in list {
-                let key = match &item {
-                    Value::PageRef { id, .. } => format!("ref:{id}"),
-                    Value::Number(n) => format!("n:{}", n.to_bits()),
-                    Value::Bool(b) => format!("b:{b}"),
-                    Value::Null => "null".into(),
-                    other => format!("s:{}", other.scalar()),
+            for item in &list {
+                let key = match item {
+                    Value::PageRef { id, .. } | Value::Str(id) => Key::Text(id),
+                    Value::Number(n) => Key::Num(if *n == 0.0 { 0 } else { n.to_bits() }),
+                    Value::Bool(b) => Key::Bool(*b),
+                    Value::Null => Key::Null,
+                    Value::List(items) => Key::List(Arc::as_ptr(items)),
+                    Value::DateRange { start, .. } => Key::Range(Arc::as_ptr(start)),
                 };
-                if seen.insert(key) {
-                    out.push(item);
+                let index = *positions.entry(key).or_insert(out.len());
+                if index == out.len() {
+                    out.push(item.clone());
+                } else {
+                    out[index] = item.clone();
                 }
             }
-            Ok(Value::List(out))
+            Ok(Value::List(out.into()))
         }
         "sign" => {
             let x = arg_or_null(args, 0).to_num()?;
@@ -544,26 +603,26 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
         }
         "dateRange" => {
             let start = match arg_or_null(args, 0) {
-                Value::DateRange { start, .. } => start.clone(),
+                Value::DateRange { start, .. } => start.to_string(),
                 other => other.scalar(),
             };
             let end = match arg_or_null(args, 1) {
-                Value::DateRange { start: s, end: e } => Some(e.clone().unwrap_or_else(|| s.clone())),
+                Value::DateRange { start: s, end: e } => Some(e.clone().unwrap_or_else(|| s.to_string())),
                 Value::Null => None,
                 other => {
                     let s = other.scalar();
                     if s.is_empty() { None } else { Some(s) }
                 }
             };
-            Ok(Value::DateRange { start, end })
+            Ok(Value::DateRange { start: start.into(), end })
         }
         "dateStart" => match arg_or_null(args, 0) {
-            Value::DateRange { start, .. } => Ok(Value::Str(start.clone())),
+            Value::DateRange { start, .. } => Ok(Value::Str(start.to_string())),
             other => Ok(other.clone()),
         },
         "dateEnd" => match arg_or_null(args, 0) {
             Value::DateRange { start, end } => Ok(Value::Str(
-                end.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| start.clone()),
+                end.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| start.to_string()),
             )),
             other => Ok(other.clone()),
         },

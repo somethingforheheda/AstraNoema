@@ -117,7 +117,7 @@ function liveContext(ctx) {
   const active = b && S.context?.(b.id);
   const effective = active && active.v.id === v.id ? filteredView(active) : v;
   const search = (b && S.query[b.id]) ?? ctx.search ?? "";
-  return { ...ctx, db, p, b, v, cols: visibleCols(db, v), rows: query(S.doc, db, effective, search) };
+  return { ...ctx, db, p, b, v, cols: visibleCols(db, v), rows: query(S.doc, db, effective, search, { lang: pref.lang }) };
 }
 function contextFor(b) {
   if (!S.doc || !b.db) return null;
@@ -365,7 +365,7 @@ function pageHTMLSection(p, headingTag = "h1", subIds = /* @__PURE__ */ new Set(
           out.push('<div class="bullet"' + indent + ">" + itemNum + ". " + html + "</div>");
           break;
         case "toggle":
-          out.push("<details" + (b.closed ? "" : " open") + ' class="toggle"' + indent + "><summary>" + html + "</summary>");
+          out.push('<details class="toggle"' + (b.closed ? "" : " open") + indent + "><summary>" + html + "</summary>");
           toggles.push(depth);
           break;
         case "quote":

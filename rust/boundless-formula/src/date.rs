@@ -137,7 +137,7 @@ impl LocalDateTime {
     }
 
     pub fn format_calendar(self) -> String {
-        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+        format!("{:0>4}-{:02}-{:02}", self.year.to_string(), self.month, self.day)
     }
 
     pub fn to_iso_utc(self, tz_offset_min: i32) -> String {
@@ -156,7 +156,7 @@ impl LocalDateTime {
 
 pub fn parse_date_value(v: &Value, tz_offset_min: i32) -> FResult<LocalDateTime> {
     let raw_str = match v {
-        Value::DateRange { start, .. } => start.as_str(),
+        Value::DateRange { start, .. } => start.as_ref(),
         Value::Str(s) => s.as_str(),
         Value::Number(n) => {
             if !n.is_finite() || n.abs() > MAX_DATE_MS as f64 {
@@ -311,46 +311,40 @@ pub fn parse_date_str(raw: &str, tz_offset_min: i32) -> FResult<LocalDateTime> {
 
 pub fn date_shift_dt(mut dt: LocalDateTime, amount: f64, unit: &str, tz_offset_min: i32) -> FResult<LocalDateTime> {
     let kind = unit.strip_suffix('s').unwrap_or(unit);
-    let amt = amount.trunc() as i64;
-    match kind {
-        "year" | "quarter" | "month" => {
-            let add_months = amt * match kind {
-                "year" => 12,
-                "quarter" => 3,
-                _ => 1,
-            };
-            let total_months = (dt.year as i64) * 12 + ((dt.month as i64) - 1) + add_months;
-            let new_year = total_months.div_euclid(12) as i32;
-            let new_month = (total_months.rem_euclid(12) + 1) as u32;
-            let max_day = days_in_month(new_year, new_month);
-            dt.year = new_year;
-            dt.month = new_month;
-            dt.day = dt.day.min(max_day);
-            Ok(dt)
+    let invalid = || FormulaError::runtime("日期无效");
+    // Date setters truncate the resulting field (not the delta) and TimeClip
+    // the resulting instant. Bound the field before any narrowing conversion.
+    let valid = |ms: i64| (-MAX_DATE_MS..=MAX_DATE_MS).contains(&ms);
+    if matches!(kind, "year" | "quarter" | "month") {
+        let factor = match kind { "year" => 12., "quarter" => 3., _ => 1. };
+        let month = (dt.month as f64 - 1. + amount * factor).trunc();
+        let year = dt.year as f64 + (month / 12.).floor();
+        if !(-271821.0..=275760.0).contains(&year) {
+            return Err(invalid());
         }
-        "week" | "day" => {
-            let add_days = amt * if kind == "week" { 7 } else { 1 };
-            let next_days = days_from_civil(dt.year as i64, dt.month, dt.day) + add_days;
-            let (ny, nm, nd) = civil_from_days(next_days);
-            dt.year = ny;
-            dt.month = nm;
-            dt.day = nd;
-            Ok(dt)
-        }
-        "hour" => {
-            let epoch = dt.to_epoch_ms(tz_offset_min) + amt * 3_600_000;
-            Ok(LocalDateTime::from_epoch_ms(epoch, tz_offset_min, false))
-        }
-        "minute" => {
-            let epoch = dt.to_epoch_ms(tz_offset_min) + amt * 60_000;
-            Ok(LocalDateTime::from_epoch_ms(epoch, tz_offset_min, false))
-        }
-        "second" => {
-            let epoch = dt.to_epoch_ms(tz_offset_min) + amt * 1_000;
-            Ok(LocalDateTime::from_epoch_ms(epoch, tz_offset_min, false))
-        }
-        _ => Err(FormulaError::runtime("日期单位无效")),
+        let day = dt.day;
+        dt.day = 1;
+        if !valid(dt.to_epoch_ms(tz_offset_min)) { return Err(invalid()); }
+        dt.year = year as i32;
+        dt.month = (month as i64).rem_euclid(12) as u32 + 1;
+        if !valid(dt.to_epoch_ms(tz_offset_min)) { return Err(invalid()); }
+        dt.day = day.min(days_in_month(dt.year, dt.month));
+        return valid(dt.to_epoch_ms(tz_offset_min)).then_some(dt).ok_or_else(invalid);
     }
+    let (field, delta, scale) = match kind {
+        "week" => (dt.day, amount * 7., 86_400_000),
+        "day" => (dt.day, amount, 86_400_000),
+        "hour" => (dt.hour, amount, 3_600_000),
+        "minute" => (dt.minute, amount, 60_000),
+        "second" => (dt.second, amount, 1_000),
+        _ => return Err(FormulaError::runtime("日期单位无效")),
+    };
+    let shift = (field as f64 + delta).trunc() - field as f64;
+    let epoch = (shift as i64).checked_mul(scale)
+        .and_then(|ms| dt.to_epoch_ms(tz_offset_min).checked_add(ms))
+        .filter(|ms| valid(*ms)).ok_or_else(invalid)?;
+    Ok(LocalDateTime::from_epoch_ms(epoch, tz_offset_min,
+        dt.date_only && matches!(kind, "day" | "week")))
 }
 
 pub fn date_shift_str(raw: &Value, amount: f64, unit: &str, tz_offset_min: i32) -> FResult<String> {

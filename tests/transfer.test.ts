@@ -16,6 +16,7 @@ import { prepareMigration, saveMigration, exportEntries, relativePath } from '..
 import { workspace, newPage, block, createDB, col, row, display, delimited, pages, validateDoc } from '../public/model.js'
 import { NotebookStore, validateInkEnvelope } from '../public/storage.js'
 import { S } from '../public/state.js'
+import type { NotebookDoc } from '../web/types.js'
 
 type TestPage = { title: string; blocks: {type:string; html?:string; media?: {asset?:string}}[] }
 function transferFailure(value: unknown): value is Error & {kind: string; status?: number; retryable: boolean} {
@@ -1341,5 +1342,43 @@ test('HTML, Markdown, and ZIP exports omit non-HTTP/HTTPS media and bookmark URL
     assert.ok(note.data.includes('https://example.com/b.pdf'))
   } finally {
     S.doc = prevDoc
+  }
+})
+
+test('ZIP migration leaves code alone and resolves formatted page mentions in prose and cells', async () => {
+  const link = '[目标页](目标页.md)'
+  const bold = '[**目标页**](目标页.md)'
+  const example = codeSpan(link)
+  const packed = await writeZip([
+    {path: '目标页.md', data: '# 目标页\n\n正文'},
+    {path: '主页面.md', data: '# 主页面\n\n示例 ' + example + '，见 ' + bold + '\n\n' + bold +
+      '\n\n| ' + example + ' | ' + bold + ' |\n| --- | --- |'},
+  ])
+  const {doc} = await prepareMigration(await readZip(packed),'导出包',source => [
+    source.startsWith('|')
+      ? block('table','',{widths:[160,160],cells:[markdownCells(source.split('\n')[0]).map(inlineMarkup)]})
+      : block('text','',{html:inlineMarkup(source)}),
+  ])
+  const notes = Object.values((doc as NotebookDoc).pages)
+  const target = notes.find(p => p.title === '目标页')!
+  const main = notes.find(p => p.title === '主页面')!
+  const anchor = '<a href="#/' + target.id + '" class="mention" data-ref="' + target.id + '"><strong>目标页</strong></a>'
+  assert.equal(main.blocks[0].html, '示例 <code>' + link + '</code>，见 ' + anchor)
+  assert.equal(main.blocks[1].html, anchor)
+  assert.deepEqual(main.blocks[2].cells, [['<code>' + link + '</code>', anchor]])
+})
+
+test('standalone HTML merges toggle and color classes in either open state', () => {
+  const doc = workspace(), p = newPage('Toggles')
+  p.blocks = [false, true].map(closed => block('toggle','',{closed,color:'red',bg:true}))
+  doc.pages[p.id] = p
+  doc.home = p.id
+  const previous = S.doc
+  S.doc = doc
+  try {
+    const tags = toHTML(p).match(/<details\b[^>]*>/g)
+    assert.deepEqual(tags, ['<details class="color-red bg-mark toggle" open>', '<details class="color-red bg-mark toggle">'])
+  } finally {
+    S.doc = previous
   }
 })

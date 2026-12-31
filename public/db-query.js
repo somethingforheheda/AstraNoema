@@ -49,7 +49,7 @@ function localDayKey(date = /* @__PURE__ */ new Date()) {
   const y = d.getFullYear();
   const m = d.getMonth() + 1;
   const day = d.getDate();
-  return `${y}-${m < 10 ? "0" + m : m}-${day < 10 ? "0" + day : day}`;
+  return `${String(y).padStart(4, "0")}-${m < 10 ? "0" + m : m}-${day < 10 ? "0" + day : day}`;
 }
 __name(localDayKey, "localDayKey");
 function shiftDaysKey(n, base = /* @__PURE__ */ new Date()) {
@@ -58,6 +58,63 @@ function shiftDaysKey(n, base = /* @__PURE__ */ new Date()) {
   return localDayKey(d);
 }
 __name(shiftDaysKey, "shiftDaysKey");
+var dateFormats = /* @__PURE__ */ new Map();
+var numberFormats = /* @__PURE__ */ new Map();
+function clockPart(stamp) {
+  return stamp.length <= 10 ? "" : stamp.slice(10).replace(/^ /, "T").replace(/^T(\d):/, "T0$1:");
+}
+__name(clockPart, "clockPart");
+function formatted(date, lang, time) {
+  const locale = lang === "zh" ? "zh-CN" : "en-US";
+  const key = locale + time;
+  let formatter = dateFormats.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, time ? { hour: "2-digit", minute: "2-digit", hour12: false } : { year: "numeric", month: "short", day: "numeric" });
+    dateFormats.set(key, formatter);
+  }
+  return formatter.format(date);
+}
+__name(formatted, "formatted");
+function dateText(moment, timed, format, lang) {
+  const key = localDayKey(moment);
+  let text = format === "short" ? key : formatted(moment, lang, false);
+  if (format === "relative") {
+    if (key === localDayKey()) text = lang === "zh" ? "\u4ECA\u5929" : "Today";
+    else if (key === shiftDaysKey(1)) text = lang === "zh" ? "\u660E\u5929" : "Tomorrow";
+    else if (key === shiftDaysKey(-1)) text = lang === "zh" ? "\u6628\u5929" : "Yesterday";
+  }
+  return timed ? text + " " + formatted(moment, lang, true) : text;
+}
+__name(dateText, "dateText");
+function formattedDate(raw, format = "long", lang = "zh") {
+  return extractDayRange(raw).filter(Boolean).map((part) => {
+    const str = String(part);
+    const clock = clockPart(str);
+    const moment = new Date(str.slice(0, 10) + (clock || "T00:00:00"));
+    return Number.isFinite(+moment) ? dateText(moment, clock.startsWith("T"), format, lang) : str;
+  }).join(" \u2192 ");
+}
+__name(formattedDate, "formattedDate");
+function numberLabel(value, format = "plain", lang = "zh") {
+  if (!format || format === "plain") return String(value);
+  const locale = lang === "zh" ? "zh-CN" : "en-US";
+  const currency = ["CNY", "USD", "EUR", "JPY", "GBP"].includes(format);
+  const key = locale + (currency || format === "percent" ? format : "decimal");
+  let formatter = numberFormats.get(key);
+  if (!formatter) {
+    const opts = { maximumFractionDigits: 4 };
+    if (format === "percent") opts.style = "percent";
+    if (currency) {
+      opts.style = "currency";
+      opts.currency = format;
+    }
+    formatter = new Intl.NumberFormat(locale, opts);
+    numberFormats.set(key, formatter);
+  }
+  const text = formatter.format(value === 0 ? 0 : value);
+  return value < 0 && value > -1 && !/[1-9]/.test(text) ? formatter.format(0) : text;
+}
+__name(numberLabel, "numberLabel");
 function resolveRelativeDay(key, todayKey, tomorrowKey, yesterdayKey) {
   if (key === "today") return todayKey;
   if (key === "tomorrow") return tomorrowKey;
@@ -289,7 +346,7 @@ var TableIndex = class {
     let s = String(this.db.columns.length);
     for (let i = 0; i < this.db.columns.length; i++) {
       const c = this.db.columns[i];
-      s += "|" + c.id + ":" + c.name + ":" + (c.target || "") + ":" + (c.prefix || "") + ":" + c.type + ":" + (c.formula || "") + ":" + (c.rel || "") + ":" + (c.prop || "") + ":" + (c.aggregation || "");
+      s += "|" + c.id + ":" + c.name + ":" + (c.target || "") + ":" + (c.prefix || "") + ":" + c.type + ":" + (c.formula || "") + ":" + (c.rel || "") + ":" + (c.prop || "") + ":" + (c.aggregation || "") + ":" + (c.format || "") + ":" + (c.dateFormat || "");
       if (c.options?.length) {
         s += "[" + c.options.map((o) => o.name).join(",") + "]";
       }
@@ -428,60 +485,6 @@ var TableIndex = class {
     this.idCols = [];
     this.metaDateCols = [];
     this.computedCols = [];
-    const byName = /* @__PURE__ */ new Map();
-    for (let i = 0; i < this.db.columns.length; i++) {
-      byName.set(this.db.columns[i].name, this.db.columns[i]);
-    }
-    const numericRollups = /* @__PURE__ */ new Set([
-      "count",
-      "count_values",
-      "count_unique",
-      "count_empty",
-      "count_not_empty",
-      "sum",
-      "avg",
-      "median",
-      "min",
-      "max",
-      "range",
-      "percent_empty",
-      "percent_not_empty",
-      "percent_checked",
-      "percent_unchecked"
-    ]);
-    const numericMemo = /* @__PURE__ */ new Map();
-    const isNumericCol = /* @__PURE__ */ __name((col, visiting = /* @__PURE__ */ new Set()) => {
-      if (numericMemo.has(col.id)) return numericMemo.get(col.id);
-      if (col.type === "number") return true;
-      if (col.type === "rollup") {
-        const res2 = numericRollups.has(col.aggregation || "count");
-        numericMemo.set(col.id, res2);
-        return res2;
-      }
-      if (col.type !== "formula") return false;
-      if (visiting.has(col.id)) return false;
-      visiting.add(col.id);
-      const f = (col.formula || "").trim();
-      if (!f) {
-        numericMemo.set(col.id, true);
-        return true;
-      }
-      let validProps = true;
-      const stripped = f.replace(/\bprop\s*\(\s*(?:"([^"]*)"|'([^']*)')\s*\)/g, (_m, a, b) => {
-        const ref = byName.get(a || b || "");
-        if (!ref || !isNumericCol(ref, visiting)) validProps = false;
-        return " 0 ";
-      });
-      visiting.delete(col.id);
-      if (!validProps || /['"]/.test(stripped)) {
-        numericMemo.set(col.id, false);
-        return false;
-      }
-      const math = stripped.replace(/\b(?:round|floor|ceil|abs|min|max|sqrt|pow)\s*(?=\()/gi, "");
-      const res = /^[0-9+*/%^().,\s-]+$/.test(math);
-      numericMemo.set(col.id, res);
-      return res;
-    }, "isNumericCol");
     for (let i = 0; i < this.db.columns.length; i++) {
       const c = this.db.columns[i];
       const t = c.type;
@@ -501,21 +504,22 @@ var TableIndex = class {
       } else if (t === "created" || t === "updated") {
         this.metaDateCols.push(c);
       } else if (t === "rollup" || t === "formula") {
-        this.computedCols.push({ col: c, numericOnly: isNumericCol(c) });
+        this.computedCols.push(c);
       }
     }
   }
-  prepareSearchPlan(q) {
+  prepareSearchPlan(q, lang) {
     const hasCase = q.toUpperCase() !== q;
-    const canMatchNum = /^[0-9e.+\-%, ]+$/.test(q);
+    const canMatchNum = /^[0-9a-z.+\-%,\s\p{Sc}]+$/u.test(q);
+    const canMatchDate = /^[0-9a-z:+.,\s/→年月日昨今明天-]+$/.test(q);
     const canMatchBool = "true".includes(q) || "false".includes(q);
-    const canMatchDate = /^[0-9t:.\-z→ ]+$/.test(q);
     const canMatchId = canMatchNum || this.idCols.some((ic) => ic.prefixLower ? ic.prefixLower.includes(q) || q.includes("-") : false);
-    const canMatchNumericComputed = canMatchNum || q.includes("\u26A0");
-    return { q, hasCase, canMatchNum, canMatchBool, canMatchDate, canMatchId, canMatchNumericComputed };
+    const matches = /* @__PURE__ */ __name((s) => (hasCase ? s.toLowerCase() : s).includes(q), "matches");
+    const matchesNumber = /* @__PURE__ */ __name((value, c) => canMatchNum && (matches(String(value)) || !!c.format && c.format !== "plain" && matches(numberLabel(value, c.format, lang))), "matchesNumber");
+    return { q, lang, hasCase, matches, matchesNumber, canMatchNum, canMatchDate, canMatchBool, canMatchId };
   }
   rowMatchesSearch(doc, pos, plan, evaluator) {
-    const { q, hasCase } = plan;
+    const { q, lang, hasCase, matches } = plan;
     const p = this.activeRecords[pos];
     if (p.title) {
       if (hasCase ? p.title.toLowerCase().includes(q) : p.title.includes(q)) return true;
@@ -557,32 +561,24 @@ var TableIndex = class {
         if (s && (hasCase ? s.toLowerCase().includes(q) : s.includes(q))) return true;
       }
     }
+    for (const c of this.dateCols) {
+      const raw = props[c.id];
+      if (!raw) continue;
+      if (matches(stringifyValue(raw))) return true;
+      if (plan.canMatchDate && matches(formattedDate(raw, c.dateFormat, lang))) return true;
+    }
     if (plan.canMatchDate) {
-      const dateCols = this.dateCols;
-      for (let i = 0; i < dateCols.length; i++) {
-        const raw = props[dateCols[i].id];
-        if (!raw) continue;
-        if (typeof raw === "string") {
-          if (hasCase ? raw.toLowerCase().includes(q) : raw.includes(q)) return true;
-        } else if (typeof raw === "object") {
-          const d = raw;
-          if (q.includes("\u2192") && stringifyValue(d).toLowerCase().includes(q)) return true;
-          if (d.start && (hasCase ? d.start.toLowerCase().includes(q) : d.start.includes(q))) return true;
-          if (d.end && (hasCase ? d.end.toLowerCase().includes(q) : d.end.includes(q))) return true;
-        }
-      }
-      const metaCols = this.metaDateCols;
-      for (let i = 0; i < metaCols.length; i++) {
-        const c = metaCols[i];
-        const iso = new Date(c.type === "created" ? p.created : p.updated).toISOString();
-        if (iso.toLowerCase().includes(q)) return true;
+      for (const c of this.metaDateCols) {
+        const date = new Date(c.type === "created" ? p.created : p.updated);
+        if (!Number.isFinite(+date)) continue;
+        if (matches(dateText(date, true, "short", lang))) return true;
+        if (c.dateFormat !== "short" && matches(dateText(date, true, c.dateFormat, lang))) return true;
       }
     }
     if (plan.canMatchNum) {
-      const numCols = this.numCols;
-      for (let i = 0; i < numCols.length; i++) {
-        const raw = props[numCols[i].id];
-        if (raw != null && raw !== "" && String(raw).includes(q)) return true;
+      for (const c of this.numCols) {
+        const raw = props[c.id];
+        if (typeof raw === "number" ? plan.matchesNumber(raw, c) : raw != null && matches(String(raw))) return true;
       }
     }
     if (plan.canMatchBool) {
@@ -600,15 +596,9 @@ var TableIndex = class {
         if (hasCase ? idStr.toLowerCase().includes(q) : idStr.includes(q)) return true;
       }
     }
-    const computedCols = this.computedCols;
-    for (let i = 0; i < computedCols.length; i++) {
-      const { col: c, numericOnly } = computedCols[i];
-      if (numericOnly && !plan.canMatchNumericComputed) continue;
+    for (const c of this.computedCols) {
       const val = this.readCellFast(doc, pos, c, evaluator);
-      if (val != null && val !== "") {
-        const s = stringifyValue(val);
-        if (hasCase ? s.toLowerCase().includes(q) : s.includes(q)) return true;
-      }
+      if (typeof val === "number" ? plan.matchesNumber(val, c) : matches(stringifyValue(val))) return true;
     }
     return false;
   }
@@ -851,7 +841,8 @@ var TableIndex = class {
     const subitems = view.subitems || "";
     const dayCtx = createDayContext();
     const filtersSig = filters.length ? JSON.stringify(filters) : "";
-    const searchScope = `${this.version}|${dayCtx.today}|${subitems}|${logic}|${filtersSig}`;
+    const lang = opts.lang || "zh";
+    const searchScope = `${this.version}|${dayCtx.today}|${lang}|${subitems}|${logic}|${filtersSig}`;
     const cacheKey = opts.bypassCache ? "" : `${searchScope}|${q}|${sorts.length ? JSON.stringify(sorts) : ""}`;
     if (cacheKey) {
       for (let i = this.queryLRU.length - 1; i >= 0; i--) {
@@ -873,7 +864,7 @@ var TableIndex = class {
     const checkCancelled = opts.isCancelled;
     const checkParents = subitems === "parents";
     const checkChildren = subitems === "children";
-    const searchPlan = q ? this.prepareSearchPlan(q) : null;
+    const searchPlan = q ? this.prepareSearchPlan(q, lang) : null;
     if (usePrefixCandidates && searchPlan) {
       const prev = this.lastSearchMatches;
       for (let i = 0; i < prev.length; i++) {
@@ -1526,4 +1517,4 @@ var QuerySession = class {
     return token;
   }
 };
-export {QuerySession, TableIndex, UNARY_FILTERS, activeFilterNodes, aggregateValues, evaluateFilterMatch, extractDayRange, getTableIndex, groupRows, groupRowsNested, invalidateDatabaseIndex, invalidateRecordIndex, isEmptyValue, localDayKey, queryDatabase, shiftDaysKey, stringifyValue}
+export {QuerySession, TableIndex, UNARY_FILTERS, activeFilterNodes, aggregateValues, clockPart, evaluateFilterMatch, extractDayRange, formattedDate, getTableIndex, groupRows, groupRowsNested, invalidateDatabaseIndex, invalidateRecordIndex, isEmptyValue, localDayKey, numberLabel, queryDatabase, shiftDaysKey, stringifyValue}

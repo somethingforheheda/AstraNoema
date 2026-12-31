@@ -163,7 +163,7 @@ pub fn apply_binary(op: &str, a: Value, b: Value) -> FResult<Value> {
                 let mut out = Vec::with_capacity(la.len() + lb.len());
                 out.extend(la.iter().cloned());
                 out.extend(lb.iter().cloned());
-                Ok(Value::List(out))
+                Ok(Value::List(out.into()))
             }
             (Value::Str(_), _) | (_, Value::Str(_)) => Ok(Value::Str(format!("{}{}", a.scalar(), b.scalar()))),
             _ => Ok(Value::Number(a.to_num()? + b.to_num()?)),
@@ -213,7 +213,7 @@ pub fn eval_ast(
             for item in items {
                 out.push(eval_ast(item, resolver, scopes, budget, ctx)?);
             }
-            Value::List(out).check_result()
+            Value::List(out.into()).check_result()
         }
         Expr::Unary { op, arg, .. } => {
             let v = eval_ast(arg, resolver, scopes, budget, ctx)?;
@@ -361,23 +361,23 @@ pub fn eval_ast(
                 let out = match name.as_str() {
                     "map" => {
                         let mut res = Vec::with_capacity(values.len());
-                        for (idx, item) in values.into_iter().enumerate() {
+                        for (idx, item) in values.iter().cloned().enumerate() {
                             res.push(run_iter(item, idx)?);
                         }
-                        Value::List(res)
+                        Value::List(res.into())
                     }
                     "filter" => {
                         let mut res = Vec::new();
-                        for (idx, item) in values.into_iter().enumerate() {
+                        for (idx, item) in values.iter().cloned().enumerate() {
                             if run_iter(item.clone(), idx)?.truthy() {
                                 res.push(item);
                             }
                         }
-                        Value::List(res)
+                        Value::List(res.into())
                     }
                     "find" => {
                         let mut found = Value::Null;
-                        for (idx, item) in values.into_iter().enumerate() {
+                        for (idx, item) in values.iter().cloned().enumerate() {
                             if run_iter(item.clone(), idx)?.truthy() {
                                 found = item;
                                 break;
@@ -387,7 +387,7 @@ pub fn eval_ast(
                     }
                     "findIndex" => {
                         let mut found: f64 = -1.0;
-                        for (idx, item) in values.into_iter().enumerate() {
+                        for (idx, item) in values.iter().cloned().enumerate() {
                             if run_iter(item, idx)?.truthy() {
                                 found = idx as f64;
                                 break;
@@ -397,7 +397,7 @@ pub fn eval_ast(
                     }
                     "every" => {
                         let mut ok = true;
-                        for (idx, item) in values.into_iter().enumerate() {
+                        for (idx, item) in values.iter().cloned().enumerate() {
                             if !run_iter(item, idx)?.truthy() {
                                 ok = false;
                                 break;
@@ -407,7 +407,7 @@ pub fn eval_ast(
                     }
                     _ => {
                         let mut ok = false;
-                        for (idx, item) in values.into_iter().enumerate() {
+                        for (idx, item) in values.iter().cloned().enumerate() {
                             if run_iter(item, idx)?.truthy() {
                                 ok = true;
                                 break;

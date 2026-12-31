@@ -2,7 +2,7 @@
 import {compileFormula, executeBytecode, pageReference, getFormulaGraph, getCachedComputed, setCachedComputed, invalidateFormulaRecord, invalidateFormulaDatabase, invalidateCrossDatabaseDependents} from './formula.js'
 import {clearSlot, inheritSlot, normalizeLanes, sameLane, slotOf} from './page-layout.js'
 import {spanIndex} from './cells.js'
-import {activeFilterNodes, UNARY_FILTERS, queryDatabase, groupRows, groupRowsNested, aggregateValues, evaluateFilterMatch, getTableIndex, invalidateDatabaseIndex, invalidateRecordIndex} from './db-query.js'
+import {clockPart, activeFilterNodes, UNARY_FILTERS, queryDatabase, groupRows, groupRowsNested, aggregateValues, evaluateFilterMatch, getTableIndex, invalidateDatabaseIndex, invalidateRecordIndex} from './db-query.js'
 const uid = () => [...crypto.getRandomValues(new Uint32Array(3))].map((n) => n.toString(36)).join("");
 const clone = (v) => v === void 0 ? v : structuredClone(v);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -1297,9 +1297,6 @@ function setCell(doc, p, c, v) {
   }
   if (c.type === "relation" && c.mirror && c.target) invalidateDB(doc.dbs[c.target], doc);
 }
-function clockPart(stamp) {
-  return stamp.length <= 10 ? "" : stamp.slice(10).replace(/^ /, "T").replace(/^T(\d):/, "T0$1:");
-}
 function crossesMidnight(start, end) {
   if (start.length <= 10 || end.length <= 10) return false;
   const clock = (stamp) => {
@@ -1440,14 +1437,21 @@ function renameOption(doc, db, c, old, next) {
   invalidateDB(db, doc);
   return true;
 }
+function setViewGroup(v, id) {
+  v.group = id;
+  if (!id || v.subGroup === id) delete v.subGroup;
+  v.collapsed = [];
+}
 function reconcileViewColumn(v, id, type) {
   if (v.chartValue === id && (!type || !["number", "formula", "rollup"].includes(type))) {
     delete v.chartValue;
     delete v.chartAgg;
   }
   if (!type || type === "file") {
-    if (v.group === id) delete v.group;
-    if (v.subGroup === id) delete v.subGroup;
+    if (v.group === id) {
+      delete v.group;
+      delete v.subGroup;
+    } else if (v.subGroup === id) delete v.subGroup;
   }
   if (v.date === id && type !== "date") delete v.date;
   if (v.preview === id && type !== "file") delete v.preview;
@@ -1833,4 +1837,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeDatabase, activeFilters, activeRelationTarget, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canIndentTrees, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, mirrorOccupied, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, productName, pruneFilters, purgeDatabase, purgePage, query, readOnly, reconcileViewColumn, recordTree, referencedTables, remapLanes, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, windowTitle, workspace, workspaceName}
+export {activeDatabase, activeFilters, activeRelationTarget, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canIndentTrees, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, mirrorOccupied, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, productName, pruneFilters, purgeDatabase, purgePage, query, readOnly, reconcileViewColumn, recordTree, referencedTables, remapLanes, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, setViewGroup, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, windowTitle, workspace, workspaceName}

@@ -208,6 +208,22 @@ fn columns(items: &mut [J], groups: &J) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn change_type(b: &mut J, kind: &J) -> Result<()> {
+    if b["type"] != *kind {
+        require(
+            !["aiSpec", "agentId", "mediaCaption"]
+                .iter()
+                .any(|k| b[*k].yes()),
+            "Preserve special block types",
+        )?;
+        for key in ["emoji", "checked", "language", "closed"] {
+            b.drop_key(key);
+        }
+        b["type"] = kind.clone();
+    }
+    Ok(())
+}
+
 fn style(b: &mut J, a: &J) -> Result<()> {
     require(a.entries().len() > 1, "Empty block style")?;
     if let Some(kind) = a.get("type") {
@@ -216,12 +232,10 @@ fn style(b: &mut J, a: &J) -> Result<()> {
                 matches!(
                     b["type"].s(),
                     "text" | "h1" | "h2" | "h3" | "bullet" | "number" | "quote" | "callout"
-                ) && !["aiSpec", "agentId", "mediaCaption"]
-                    .iter()
-                    .any(|k| b[*k].yes()),
+                ),
                 "Preserve special block types",
             )?;
-            b["type"] = kind.clone();
+            change_type(b, kind)?;
         }
     }
     if a.get("color").is_some() || a.get("background").is_some() {

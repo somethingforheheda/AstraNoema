@@ -280,6 +280,12 @@ pub fn overlay(
                         "关联记录格式无效",
                     )?;
                     keep_hidden(&old["props"][&k], &view["props"][&k], &mut restored)?;
+                    // A restricted projection can omit an existing occupant.
+                    ensure(
+                        restored.items().len() <= 1 || !cols[&k]["single"].yes(),
+                        422,
+                        "此关联属性只允许一条记录",
+                    )?;
                     if restored.yes() {
                         new["props"][&k] = restored;
                     }

@@ -78,14 +78,14 @@ mod tests {
         let mut props = HashMap::new();
         props.insert(
             "数字".into(),
-            Value::List(vec![Value::Number(10.0), Value::Number(20.0), Value::Number(30.0)]),
+            Value::List(vec![Value::Number(10.0), Value::Number(20.0), Value::Number(30.0)].into()),
         );
         props.insert(
             "项目".into(),
             Value::List(vec![
                 Value::PageRef { id: "p1".into(), name: "引擎".into() },
                 Value::PageRef { id: "p2".into(), name: "界面".into() },
-            ]),
+            ].into()),
         );
         let mut related = HashMap::new();
         let mut p1 = HashMap::new();

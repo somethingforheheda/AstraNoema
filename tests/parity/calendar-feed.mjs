@@ -503,3 +503,18 @@ test('BUG-067: yearly BYMONTHDAY expands in every month unless BYMONTH limits it
   assert.deepEqual(events(';BYMONTH=3;BYMONTHDAY=15'),events(''))
   assert.deepEqual(events(';BYMONTHDAY=15'),Array.from({length:10},(_,i)=>'2026-'+String(i+3).padStart(2,'0')+'-15'))
 })
+
+test('calendar accepts a trailing RRULE separator and cancellations with no start', async () => {
+  const begin = 'DTSTART:20260601T090000Z'
+  const feed = read([series(begin, 'FREQ=DAILY;COUNT=3;')])
+  assert.deepEqual(feed.items.map(row => row.start),
+    ['2026-06-01T09:00:00', '2026-06-02T09:00:00', '2026-06-03T09:00:00'])
+  const prior = await project(undefined, feed)
+  const extras = ['EXDATE:20260602T090000Z', 'RDATE:20260604T090000Z']
+  const cancellation = readCalendar(ics([event('bird', ['SEQUENCE:1', ...extras])], ['METHOD:CANCEL']), year)
+  const after = await project(prior, cancellation)
+  assert.equal(after.rows.filter(r => r.props.icalOff).length, 3)
+  assert.throws(() => read([series(begin, 'FREQ=DAILY;;COUNT=3')]), CalendarError)
+  assert.throws(() => read([event('bird', extras)]), CalendarError)
+  assert.throws(() => read([event('bird', [begin, 'EXDATE:20260602'])]), CalendarError)
+})

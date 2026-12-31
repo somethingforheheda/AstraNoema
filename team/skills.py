@@ -4,12 +4,26 @@ import re
 from dataclasses import dataclass
 
 from .chat_trace import Attempt
-from .core import dump, ident, load, need, now, text, uid
+from .core import dump, ident, load, need, now, uid
 
 PLACEMENTS = {"page": True, "chat": True, "meeting": False}
 METADATA = {"description": 1024, "skillName": 64, "license": 1024, "compatibility": 500}
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+NON_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 UNAVAILABLE = "该技能已停用或取消分享"
+
+
+def skill_text(value, label, limit, *, optional=False):
+    need(isinstance(value, str) and (optional or value.strip()), f"请填写{label}，内容必须是非空文本", 422)
+    need(len(value) <= limit, f"{label}不能超过 {limit} 个字符", 422)
+    need(not NON_TEXT.search(value), f"{label}含有无效文本字符", 422)
+    return value
+
+
+def display_name(value):
+    name = skill_text(value, "技能名称", 70)
+    need("\r" not in name and "\n" not in name, "技能名称仅支持单行文本", 422)
+    return name
 
 
 def visible(db, user, key=None):
@@ -55,7 +69,7 @@ def _options(incoming, previous):
         options[k] = value
     # Editors predating these fields omit them. An explicit empty string clears one.
     for k, limit in METADATA.items():
-        value = text(incoming.get(k, previous.get(k, "")), limit, True)
+        value = skill_text(incoming.get(k, previous.get(k, "")), k, limit, optional=True)
         if value == "":
             continue
         if k == "skillName":
@@ -87,7 +101,7 @@ def save(db, user, data):
             (dump(options["members"]),),
         ).fetchone()[0]
         need(eligible == len(options["members"]), "只能分享给当前工作空间的可用成员")
-    fields = (text(data.get("name"), 70), text(data.get("prompt"), 6000), dump(options))
+    fields = (display_name(data.get("name")), skill_text(data.get("prompt"), "技能指令", 6000), dump(options))
     if old:
         db.execute(
             "UPDATE skills SET name=?,prompt=?,options=?,edited=? WHERE id=? AND user=?",

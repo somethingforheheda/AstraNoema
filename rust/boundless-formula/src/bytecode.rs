@@ -9,6 +9,7 @@ use std::collections::HashMap;
 #[derive(Debug, Clone)]
 pub enum Op {
     PushConst(u16),
+    MakeList(usize),
     LoadProp(u16),
     LoadLocal(u16),
     StoreLocal(u16),
@@ -104,6 +105,11 @@ impl BytecodeProgram {
             match self.ops[pc] {
                 Op::PushConst(idx) => {
                     stack.push(self.consts[idx as usize].clone());
+                    pc += 1;
+                }
+                Op::MakeList(count) => {
+                    let items = stack.split_off(stack.len() - count);
+                    stack.push(Value::List(items.into()).check_result()?);
                     pc += 1;
                 }
                 Op::LoadProp(idx) => {
@@ -646,7 +652,14 @@ impl Compiler {
                 }
                 _ => false,
             },
-            Expr::Array(..) | Expr::MemberProp { .. } => false,
+            Expr::Array(items, _, _) => {
+                if !items.iter().all(|item| self.emit(item)) {
+                    return false;
+                }
+                self.ops.push(Op::MakeList(items.len()));
+                true
+            }
+            Expr::MemberProp { .. } => false,
         }
     }
 }

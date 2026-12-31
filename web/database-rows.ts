@@ -8,7 +8,7 @@ import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo
 import {h, div, span, icon, btn, ib, item, label, line, note, pop, pos, dismiss, checkbox, L, toast, copyText, stop, input} from './ui.js'
 import {canSetRelation, editCell, viewChange, recordChange} from './properties.js'
 import {recordTemplate} from './views.js'
-import {canAddInGroup, groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
+import {canAddInGroup, occupiedGroup, groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
 import {touchMove, markEdge, animateUI} from './motion.js'
 import {filteredView} from './view-filters.js'
 
@@ -235,7 +235,8 @@ export function parentPicker(ctx: ParentContext, p: Page, r: Anchor): void {
 
 export function moveGroup(ctx: DatabaseRowsContext, p: Page, key: string, c: Column | undefined=column(ctx.db,ctx.v.group)): void {
   const doc=S.doc
-  if(!doc||!c||p.locked||groupLocked(ctx,c,key)||!isRegroup(p,c,key))return
+  if(!doc||!c||p.locked||!isRegroup(p,c,key))return
+  if(groupLocked(ctx,c,key))return toastReadOnlyGroup(occupiedGroup(c,key))
   const next=groupValue(doc,c,key)
   if(canSetRelation(doc,c,p,next))setCell(doc,p,c,next)
 }
@@ -586,7 +587,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
         return
       }
       const info=dropInfo(current,source)
-      if(info.locked)return toastReadOnlyGroup()
+      if(info.locked)return toastReadOnlyGroup(info.occupied)
       if(info.fixedOrder&&!info.regroup)return toastSortOrder(current)
       recordChange(current,source,!info.fixedOrder,()=>{
         if(!info.fixedOrder){
@@ -637,7 +638,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
           const liveCtx=this.host.getContext(ctx.b.id)||ctx,source=doc.pages[drag.row];S.drag=null
           if(!source||source.locked)return
           if(!isRegroup(source,item.prop,item.groupKey))return
-          if(groupLocked(liveCtx,item.prop,item.groupKey))return toastReadOnlyGroup()
+          if(groupLocked(liveCtx,item.prop,item.groupKey))return toastReadOnlyGroup(occupiedGroup(item.prop,item.groupKey))
           recordChange(liveCtx,source,false,()=>moveGroup(liveCtx,source,item.groupKey))
         }
       }

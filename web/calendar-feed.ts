@@ -114,7 +114,7 @@ function integer(v:string,min:number,max:number,zero=false){
 }
 function rule(raw:string,start:Stamp):Rule{
   const items=new Map<string,string>()
-  for(const part of raw.toUpperCase().split(';')){
+  for(const part of raw.toUpperCase().replace(/;+$/,'').split(';')){
     const [k,v,extra]=part.split('=')
     if(!v||extra!==undefined||items.has(k)||v.length>2048)throw malformed()
     if(!['FREQ','COUNT','UNTIL','INTERVAL','BYDAY','BYMONTHDAY','BYMONTH','BYSETPOS','WKST'].includes(k))throw unsupported(k)
@@ -240,11 +240,13 @@ function getLine(properties:Property[],name:string){
 const get=(props:Property[],name:string)=>getLine(props,name)?.value.trim()||''
 function readDateList(properties:Property[],name:string,zone:string,first?:Stamp){
   const dates:Stamp[]=[]
+  // Only cancellations may omit DTSTART. They have no recurrence to expand.
+  if(!first)return dates
   for(const p of properties.filter(p=>p.name===name)){
     if(p.params.get('VALUE')==='PERIOD')throw unsupported('RDATE PERIOD')
     for(const value of p.value.split(',')){
       const s=parseStamp({...p,value},zone)
-      if(!first||first.allDay!==s.allDay)throw invalidDate()
+      if(first.allDay!==s.allDay)throw invalidDate()
       dates.push(s)
       if(dates.length>5000)throw overflow()
     }

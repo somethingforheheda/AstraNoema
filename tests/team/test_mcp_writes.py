@@ -512,3 +512,278 @@ def test_mcp_excludes_database_templates_from_options_grants_and_page_tools(serv
     # Deleting a host page containing a database with templates still succeeds cleanly.
     full.tool("trash_page", page_id=host["id"], if_revision=rev)
     assert post(owner, "sync")["doc"]["pages"][host["id"]].get("trash")
+
+
+def record_fixture(owner):
+    host = api.make_page("Projects")
+    did = "projects"
+    host["blocks"] = [
+        api.make_block(
+            "database",
+            db=did,
+            views=[
+                {
+                    "id": "source",
+                    "name": "Table",
+                    "layout": "table",
+                    "sorts": [],
+                    "filters": [],
+                    "hidden": [],
+                    "widths": {},
+                    "wrap": {},
+                    "calc": {},
+                }
+            ],
+        )
+    ]
+    rows = [api.make_page(str(i), host["id"], db=did, num=i) for i in range(1, 4)]
+    template = api.make_page("Template", host["id"], db=did, template=True)
+    db = {
+        "id": did,
+        "page": host["id"],
+        "title": "Projects",
+        "order": [p["id"] for p in rows],
+        "seq": 3,
+        "templates": [template["id"]],
+        "columns": [
+            {"id": "title", "name": "Name", "type": "title", "width": 280, "options": []},
+            {"id": "people", "name": "Owners", "type": "person", "width": 150, "options": []},
+            {
+                "id": "a",
+                "name": "Next",
+                "type": "relation",
+                "target": did,
+                "mirror": "b",
+                "width": 150,
+                "options": [],
+            },
+            {
+                "id": "b",
+                "name": "Prev",
+                "type": "relation",
+                "target": did,
+                "mirror": "a",
+                "single": True,
+                "width": 150,
+                "options": [],
+            },
+        ],
+    }
+    commit(owner, post(owner, "sync"), {p["id"]: p for p in [host, template, *rows]}, {did: db})
+    return host["id"], did, template["id"], db["order"]
+
+
+def writer(app, client, **scope):
+    call = Remote(app, client, dict(rights=RIGHTS, approval="trusted", **(scope or {"all": True}))).tool
+
+    def write(tool, **kw):
+        return call(tool, if_revision=call("workspace_info")["revision"], **kw)
+
+    return write
+
+
+def test_record_mirror_self_template_and_restore(server):
+    app, owner, _ = server
+    _, did, template, (a, b, target) = record_fixture(owner)
+    write = writer(app, owner)
+    assert write("update_record", page_id=a, properties={"Next": [a]})["properties"]["Prev"] == [a]
+    write("update_record", page_id=a, properties={"Next": []})
+    assert not post(owner, "sync")["doc"]["pages"][a]["props"].get("b")
+    write("update_record", page_id=a, properties={"Next": [target, target]})
+    for dest in [target, template]:
+        for tool, kw in [
+            ("create_record", {"database_id": did, "title": "Rejected"}),
+            ("update_record", {"page_id": b}),
+        ]:
+            assert write(tool, **kw, properties={"Next": [dest]}, failed=True)["status"] in (404, 422)
+    state = post(owner, "sync")["doc"]
+    assert len(state["dbs"][did]["order"]) == 3
+    assert state["pages"][target]["props"]["b"] == [a]
+    assert not state["pages"][template]["props"]
+    write("trash_page", page_id=a)
+    write("update_record", page_id=b, properties={"Next": [target]})
+    write("restore_page", page_id=a)
+    stored = post(owner, "sync")["doc"]["pages"]
+    assert not stored[a]["props"].get("a")
+    assert stored[b]["props"]["a"] == [target] and stored[target]["props"]["b"] == [b]
+
+
+def test_person_values_and_content_role_preserve_real_locks(server):
+    app, owner, _ = server
+    peer = add(app, owner, "recordeditor")
+    uid = post(peer, "me")["user"]["id"]
+    host, did, _, (pid, *_) = record_fixture(owner)
+    post(owner, "grant", page=host, target=uid, role=3)
+    write = writer(app, peer, pages=[host], children=True)
+    assert post(peer, "sync")["doc"]["pages"][host]["locked"]
+    write("append_markdown", page_id=pid, markdown="Editable record")
+    assert write("append_markdown", page_id=host, markdown="No", failed=True)["status"] == 423
+    rec = write("create_record", database_id=did, title="Assigned", properties={"Owners": [uid, uid]})
+    assert rec["properties"]["Owners"] == [uid]
+    for value, expected in [(None, None), (uid, [uid]), ([uid, uid], [uid])]:
+        out = write("update_record", page_id=rec["id"], properties={"Owners": value})
+        assert out["properties"]["Owners"] == expected
+    assert write("update_record", page_id=pid, properties={"Owners": [123]}, failed=True)["status"] == 422
+    state = post(owner, "sync")
+    commit(owner, state, {host: dict(state["doc"]["pages"][host], locked=True)})
+    assert write("create_record", database_id=did, title="No", failed=True)["status"] == 423
+    assert write("update_record", page_id=pid, title="No", failed=True)["status"] == 423
+
+
+def test_linked_views_on_locked_database(server):
+    app, owner, _ = server
+    _, did, _, _ = record_fixture(owner)
+    pid, _, _ = new_note(owner)
+    state = post(owner, "sync")
+    commit(owner, state, dbs={did: dict(state["doc"]["dbs"][did], locked=True)})
+    write = writer(app, owner)
+    assert write("create_view", database_id=did, name="No", layout="table", failed=True)["status"] == 423
+    linked = write("link_database", page_id=pid, database_id=did, name="Linked", layout="table")
+    kw = {"database_id": did, "page_id": pid, "block_id": linked["block_id"]}
+    added = write("create_view", **kw, name="Second", layout="list")
+    write("update_view", **kw, view_id=added["view_id"], name="Renamed")
+    state = post(owner, "sync")
+    assert state["doc"]["pages"][pid]["blocks"][-1]["views"][1]["name"] == "Renamed"
+    commit(owner, state, {pid: dict(state["doc"]["pages"][pid], locked=True)})
+    assert write("update_view", **kw, view_id=added["view_id"], name="No", failed=True)["status"] == 423
+
+
+def test_restore_removed_child_in_parent(server):
+    app, owner, _ = server
+    p = api.make_page("Parent")
+    child = api.make_page("Child", p["id"])
+    p["blocks"] = [
+        api.make_block("text", "First"),
+        api.make_block("toggle", "Group"),
+        api.make_block("page", page=child["id"], depth=1),
+        api.make_block("text", "Last"),
+    ]
+    commit(owner, post(owner, "sync"), {p["id"]: p, child["id"]: child})
+    write = writer(app, owner)
+    write("remove_block", page_id=p["id"], block_id=p["blocks"][1]["id"])
+    assert post(owner, "sync")["doc"]["pages"][child["id"]]["removedAt"] == 1
+    write("restore_page", page_id=child["id"])
+    pages_now = post(owner, "sync")["doc"]["pages"]
+    assert not {"trash", "removedAt", "removedSlot"}.intersection(pages_now[child["id"]])
+    first, link, last = pages_now[p["id"]]["blocks"]
+    assert link["page"] == child["id"] and link["type"] == "page"
+    assert first["html"] == "First" and last["html"] == "Last"
+
+
+def test_replace_only_editable_spans_and_change_block_type(server):
+    app, owner, _ = server
+    p = api.make_page("Fields")
+    protected = (
+        '<span data-bl-equation="1">Bob</span><span data-person="member">@Bob</span>'
+        '<span contenteditable="false"><span>Bob</span>Bob</span>'
+        f'<a data-ref="{p["id"]}" href="#/{p["id"]}">Bob</a>'
+    )
+    b = api.make_block("text", protected + "<strong>Bob &amp; Alice</strong>")
+    special = api.make_block("callout", "AI", aiSpec={"prompt": "keep"})
+    converted = [
+        api.make_block(kind, "value", **fields)
+        for kind, fields in [
+            ("todo", {"checked": True}),
+            ("toggle", {"closed": True}),
+            ("code", {"language": "python"}),
+            ("callout", {"emoji": "⭐"}),
+        ]
+    ]
+    p["blocks"] = [b, special, *converted]
+    commit(owner, post(owner, "sync"), {p["id"]: p})
+    write = writer(app, owner)
+    assert write("replace_text", page_id=p["id"], old="Bob", new="Robert")["replacements"] == 1
+    assert (
+        write("replace_text", page_id=p["id"], old="Bob", new="B", block_id=b["id"], failed=True)["status"] == 404
+    )
+    assert write("edit_block", page_id=p["id"], block_id=special["id"], type="text", failed=True)["status"] == 422
+    for item in converted:
+        write("edit_block", page_id=p["id"], block_id=item["id"], type="text")
+    stored = blocks(owner, p["id"])
+    assert stored[0]["html"] == protected + "<strong>Robert &amp; Alice</strong>"
+    assert stored[1] == special
+    assert all(
+        row["type"] == "text" and not {"emoji", "language", "checked", "closed"}.intersection(row)
+        for row in stored[2:]
+    )
+
+
+def test_table_markdown_escaped_cells_round_trip(server):
+    app, owner, _ = server
+    call = Remote(app, owner, {"all": True, "rights": RIGHTS, "approval": "trusted"}).tool
+    md = "| A | B |\n| --- | --- |\n" + r"| `string \| number` | 第一行<br>第二行 |" + "\n" + r"| \\ | \<br> |"
+    first = call("create_page", title="Table", markdown=md)["id"]
+    exported = call("get_page", page_id=first, format="markdown")["markdown"]
+    second = call("create_page", title="Copy", markdown=exported)["id"]
+    for pid in [first, second]:
+        assert blocks(owner, pid)[0]["cells"] == [
+            ["A", "B"],
+            ["<code>string | number</code>", "第一行<br>第二行"],
+            ["\\", "&lt;br&gt;"],
+        ]
+
+
+def test_replace_text_does_not_count_redacted_mentions(server):
+    app, owner, _ = server
+    pid, other, _ = new_note(owner)
+    state = post(owner, "sync")
+    page = state["doc"]["pages"][pid]
+    mention = f'<a href="#/{other}" class="mention" data-ref="{other}">Private</a>'
+    page["blocks"] = [api.make_block("text", mention + "无权限的页面")]
+    commit(owner, state, {pid: page})
+    write = writer(app, owner, pages=[pid])
+    assert write("replace_text", page_id=pid, old="无权限的页面", new="正文")["replacements"] == 1
+    assert blocks(owner, pid)[0]["html"] == mention + "正文"
+
+
+def test_restore_slot_prefers_surviving_siblings_and_respects_parent_lock(server):
+    app, owner, _ = server
+    parent = api.make_page("Parent", locked=True)
+    group = api.make_block("toggle", "Group")
+    sibling = api.make_block("text", "After", depth=1)
+    parent["blocks"] = [group, sibling]
+    slot = {"parent": group["id"], "id": "restored", "depth": 1, "next": sibling["id"]}
+    child = api.make_page("Nested", parent["id"], trash=api.timestamp(), removedAt=0, removedSlot=slot)
+    commit(owner, post(owner, "sync"), {parent["id"]: parent, child["id"]: child})
+    write = writer(app, owner)
+    assert write("restore_page", page_id=child["id"], failed=True)["status"] == 423
+    state = post(owner, "sync")
+    assert state["doc"]["pages"][child["id"]]["trash"]
+    parent["locked"] = False
+    commit(owner, state, {parent["id"]: parent})
+    write("restore_page", page_id=child["id"])
+    state = post(owner, "sync")["doc"]["pages"]
+    first, restored, last = state[parent["id"]]["blocks"]
+    assert first == group and last == sibling
+    assert restored["depth"] == 1 and restored["page"] == child["id"] and restored["id"] == "restored"
+    assert "removedSlot" not in state[child["id"]]
+
+
+def test_create_record_checks_single_mirror_in_another_database(server):
+    app, owner, _ = server
+    host, did, _, _ = record_fixture(owner)
+    state = post(owner, "sync")
+    parent, db = state["doc"]["pages"][host], state["doc"]["dbs"][did]
+    target_db = "targets"
+    target = api.make_page("Destination", host, db=target_db, num=1)
+    parent["blocks"].append(api.make_block("database", db=target_db, views=parent["blocks"][0]["views"]))
+    db["columns"][2]["target"] = target_db
+    back = db["columns"].pop()
+    dest = {
+        **db,
+        "id": target_db,
+        "title": "Targets",
+        "seq": 1,
+        "order": [target["id"]],
+        "columns": [db["columns"][0], back],
+        "templates": [],
+    }
+    commit(owner, state, {host: parent, target["id"]: target}, {did: db, target_db: dest})
+    write = writer(app, owner)
+    kw = {"database_id": did, "title": "Source", "properties": {"Next": [target["id"]]}}
+    source = write("create_record", **kw)
+    assert write("create_record", **kw, failed=True)["status"] == 422
+    assert (
+        write("update_record", page_id=db["order"][0], properties=kw["properties"], failed=True)["status"] == 422
+    )
+    assert post(owner, "sync")["doc"]["pages"][target["id"]]["props"]["b"] == [source["id"]]

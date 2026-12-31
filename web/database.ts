@@ -227,7 +227,7 @@ function databaseHeading(ctx: DatabaseContext): HTMLElement[] {
 function redrawRows(ctx: DatabaseContext): void {
   const doc=S.doc
   if(!doc)return
-  ctx.rows=query(doc,ctx.db,filteredView(ctx),S.query[ctx.b.id]||'')
+  ctx.rows=query(doc,ctx.db,filteredView(ctx),S.query[ctx.b.id]||'',{lang:pref.lang})
   ctx.drawn=ctx.rows
   ctx.drawnIndex=new Map(ctx.rows.map((p,i)=>[p.id,i]))
   const view=ctx.root.querySelector<HTMLElement>('.db-canvas')

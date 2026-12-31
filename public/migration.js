@@ -708,6 +708,14 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   for (const { p, file, text, firstLine } of bodies) {
     ensureActive(signal);
     const boundless = isBoundlessExport(file.path);
+    const rewriteMentions = (html) => html.replace(
+      /<(code|a|span)\b[^>]*>[\s\S]*?<\/\1>|\[((?:[^\[\]<]|<\/?(?:strong|em|s|b|i|del)>)+)\]\(([^)<]+)\)/gi,
+      (full, _protected, label, link) => {
+        if (!link) return full;
+        const target = pages.get(resolveTarget(file.path, link.replaceAll("&amp;", "&"), pages));
+        return target ? '<a href="#/' + target.id + '" class="mention" data-ref="' + target.id + '">' + label + "</a>" : full;
+      }
+    );
     const out = [], pending = [];
     let fence = "", aside = null;
     const flush = () => {
@@ -722,10 +730,6 @@ async function prepareMigration(sources, title, parse, signal, notify) {
         }
       }
       let lastLine = null;
-      const rewriteMentions = (html) => html.replace(/\[([^\]<]+)\]\(([^)<]+)\)/g, (full, label, link) => {
-        const target = pages.get(resolveTarget(file.path, link.replaceAll("&amp;", "&"), pages));
-        return target ? '<a href="#/' + target.id + '" class="mention" data-ref="' + target.id + '">' + label + "</a>" : full;
-      });
       for (const b of blocks) {
         if (b.type === "table" && Array.isArray(b.cells)) {
           b.cells = b.cells.map((row2) => row2.map((cell) => typeof cell === "string" && cell ? rewriteMentions(cell) : cell));
@@ -791,6 +795,11 @@ async function prepareMigration(sources, title, parse, signal, notify) {
             continue;
           }
           const owned = target.parent === p.id && !target.db && !out.some((b) => b.type === "page" && b.page === target.id);
+          if (!owned && !target.database && !match[1] && /(\*\*|~~|\*)[^\n]+\1/.test(caption)) {
+            pending.push(line);
+            flush();
+            continue;
+          }
           const linkBlock = block(owned ? "page" : "link", "", { page: target.id });
           if (boundless) linkBlock.depth = markdownDepth(line);
           out.push(linkBlock);

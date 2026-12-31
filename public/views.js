@@ -1,6 +1,6 @@
 // Auto-generated from web/views.ts by ops/web-build.ts. Do not edit directly.
 import {S, copyAccess, change, title, pageURL, viewOwner} from './state.js'
-import {column, viewDateColumn, types, visibleCols, tagTypes, colors, readOnly, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty, display, stripHtmlToText} from './model.js'
+import {column, viewDateColumn, setViewGroup, types, visibleCols, tagTypes, colors, readOnly, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty, display, stripHtmlToText} from './model.js'
 import {$, $$, isComposingInput, h, div, span, append, grow, icon, btn, ib, input, select, field, toggle, tag, item, line, label, note, pop, dismiss, pos, toast, copyText, promptText, confirmAction, stop, L, pref, preferences, submenu, pageIcon} from './ui.js'
 import {typeIcon, typeName, viewChange, viewEditor, addChartMeasure, recordChange, propertySettings, chooseColumnType} from './properties.js'
 import {choiceFilter, singleProperty, choiceValues, filterState, filteredView, filterKey, keepFilters, canBrowse} from './view-filters.js'
@@ -634,11 +634,7 @@ function groups(ctx, target, callback) {
   const r = pos(target), { v, db } = ctx;
   const edit = viewEditor(ctx);
   const set = (id) => {
-    if (edit(({ v: v2 }) => {
-      v2.group = id;
-      if (!id || v2.subGroup === id) delete v2.subGroup;
-      v2.collapsed = [];
-    })) callback?.();
+    if (edit(({ v: v2 }) => setViewGroup(v2, id))) callback?.();
   };
   const setSub = (id) => {
     if (edit(({ v: v2 }) => {

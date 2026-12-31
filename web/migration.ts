@@ -853,6 +853,15 @@ export async function prepareMigration(
   for(const {p,file,text,firstLine} of bodies){
     ensureActive(signal)
     const boundless=isBoundlessExport(file.path)
+    // The Markdown parser has escaped text and emitted inline markup.
+    // Consume literal/linked spans first, and accept formatting only in labels.
+    const rewriteMentions=(html:string)=>html.replace(
+      /<(code|a|span)\b[^>]*>[\s\S]*?<\/\1>|\[((?:[^\[\]<]|<\/?(?:strong|em|s|b|i|del)>)+)\]\(([^)<]+)\)/gi,
+      (full,_protected,label:string,link:string)=>{
+        if(!link)return full
+        const target=pages.get(resolveTarget(file.path,link.replaceAll('&amp;','&'),pages))
+        return target?'<a href="#/'+target.id+'" class="mention" data-ref="'+target.id+'">'+label+'</a>':full
+      })
     const out: MigrationBlock[]=[],pending: string[]=[]
     let fence='',aside: string[] | null=null
     const flush=(): void=>{
@@ -869,10 +878,6 @@ export async function prepareMigration(
         }
       }
       let lastLine: MigrationBlock | null=null
-      const rewriteMentions=(html: string): string=>html.replace(/\[([^\]<]+)\]\(([^)<]+)\)/g,(full,label: string,link: string)=>{
-        const target=pages.get(resolveTarget(file.path,link.replaceAll('&amp;','&'),pages))
-        return target?'<a href="#/'+target.id+'" class="mention" data-ref="'+target.id+'">'+label+'</a>':full
-      })
       for(const b of blocks){
         if(b.type==='table'&&Array.isArray(b.cells)){
           b.cells=b.cells.map(row=>row.map(cell=>typeof cell==='string'&&cell?rewriteMentions(cell):cell))
@@ -937,6 +942,9 @@ export async function prepareMigration(
             continue
           }
           const owned: boolean=target.parent===p.id&&!target.db&&!out.some(b=>b.type==='page'&&b.page===target.id)
+          if(!owned&&!target.database&&!match[1]&&/(\*\*|~~|\*)[^\n]+\1/.test(caption)){
+            pending.push(line);flush();continue
+          }
           const linkBlock=block(owned?'page':'link','',{page:target.id}) as MigrationBlock
           if(boundless)linkBlock.depth=markdownDepth(line)
           out.push(linkBlock)

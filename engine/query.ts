@@ -112,6 +112,7 @@ export interface CellEvaluator {
 }
 
 export interface QueryOptions {
+  lang?: string
   search?: string
   token?: number
   isCancelled?: () => boolean
@@ -177,13 +178,72 @@ export function localDayKey(date: Date | number | string = new Date()): string {
   const y = d.getFullYear()
   const m = d.getMonth() + 1
   const day = d.getDate()
-  return `${y}-${m < 10 ? '0' + m : m}-${day < 10 ? '0' + day : day}`
+  return `${String(y).padStart(4, '0')}-${m < 10 ? '0' + m : m}-${day < 10 ? '0' + day : day}`
 }
 
 export function shiftDaysKey(n: number, base: Date | number | string = new Date()): string {
   const d = new Date(base)
   d.setDate(d.getDate() + n)
   return localDayKey(d)
+}
+
+// Search and cell rendering share the same localized labels and formatters.
+const dateFormats = new Map<string, Intl.DateTimeFormat>()
+const numberFormats = new Map<string, Intl.NumberFormat>()
+
+export function clockPart(stamp: string): string {
+  return stamp.length <= 10 ? '' : stamp.slice(10).replace(/^ /, 'T').replace(/^T(\d):/, 'T0$1:')
+}
+
+function formatted(date: Date, lang: string, time: boolean): string {
+  const locale = lang === 'zh' ? 'zh-CN' : 'en-US'
+  const key = locale + time
+  let formatter = dateFormats.get(key)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, time
+      ? { hour: '2-digit', minute: '2-digit', hour12: false }
+      : { year: 'numeric', month: 'short', day: 'numeric' })
+    dateFormats.set(key, formatter)
+  }
+  return formatter.format(date)
+}
+
+function dateText(moment: Date, timed: boolean, format: string | undefined, lang: string): string {
+  const key = localDayKey(moment)
+  let text = format === 'short' ? key : formatted(moment, lang, false)
+  if (format === 'relative') {
+    if (key === localDayKey()) text = lang === 'zh' ? '今天' : 'Today'
+    else if (key === shiftDaysKey(1)) text = lang === 'zh' ? '明天' : 'Tomorrow'
+    else if (key === shiftDaysKey(-1)) text = lang === 'zh' ? '昨天' : 'Yesterday'
+  }
+  return timed ? text + ' ' + formatted(moment, lang, true) : text
+}
+
+export function formattedDate(raw: unknown, format = 'long', lang = 'zh'): string {
+  return extractDayRange(raw).filter(Boolean).map(part => {
+    const str = String(part)
+    const clock = clockPart(str)
+    const moment = new Date(str.slice(0, 10) + (clock || 'T00:00:00'))
+    return Number.isFinite(+moment) ? dateText(moment, clock.startsWith('T'), format, lang) : str
+  }).join(' → ')
+}
+
+export function numberLabel(value: number, format = 'plain', lang = 'zh'): string {
+  if (!format || format === 'plain') return String(value)
+  const locale = lang === 'zh' ? 'zh-CN' : 'en-US'
+  const currency = ['CNY', 'USD', 'EUR', 'JPY', 'GBP'].includes(format)
+  const key = locale + (currency || format === 'percent' ? format : 'decimal')
+  let formatter = numberFormats.get(key)
+  if (!formatter) {
+    const opts: Intl.NumberFormatOptions = { maximumFractionDigits: 4 }
+    if (format === 'percent') opts.style = 'percent'
+    if (currency) { opts.style = 'currency'; opts.currency = format }
+    formatter = new Intl.NumberFormat(locale, opts)
+    numberFormats.set(key, formatter)
+  }
+  const text = formatter.format(value === 0 ? 0 : value)
+  // A small negative can round to zero at the current display precision.
+  return value < 0 && value > -1 && !/[1-9]/.test(text) ? formatter.format(0) : text
 }
 
 function resolveRelativeDay(key: string, todayKey: string, tomorrowKey: string, yesterdayKey: string): string {
@@ -449,7 +509,7 @@ export class TableIndex {
   private boolCols: DatabaseColumn[] = []
   private idCols: Array<{ col: DatabaseColumn; prefixLower: string }> = []
   private metaDateCols: DatabaseColumn[] = []
-  private computedCols: Array<{ col: DatabaseColumn; numericOnly: boolean }> = []
+  private computedCols: DatabaseColumn[] = []
 
   // Per-computed-column cache only (zero waste for raw properties)
   private computedCache = new Map<string, Map<number, unknown>>()
@@ -485,7 +545,7 @@ export class TableIndex {
     let s = String(this.db.columns.length)
     for (let i = 0; i < this.db.columns.length; i++) {
       const c = this.db.columns[i]
-      s += '|' + c.id + ':' + c.name + ':' + (c.target || '') + ':' + (c.prefix || '') + ':' + c.type + ':' + (c.formula || '') + ':' + (c.rel || '') + ':' + (c.prop || '') + ':' + (c.aggregation || '')
+      s += '|' + c.id + ':' + c.name + ':' + (c.target || '') + ':' + (c.prefix || '') + ':' + c.type + ':' + (c.formula || '') + ':' + (c.rel || '') + ':' + (c.prop || '') + ':' + (c.aggregation || '') + ':' + (c.format || '') + ':' + (c.dateFormat || '')
       if (c.options?.length) {
         s += '[' + c.options.map((o) => o.name).join(',') + ']'
       }
@@ -645,63 +705,6 @@ export class TableIndex {
     this.metaDateCols = []
     this.computedCols = []
 
-    const byName = new Map<string, DatabaseColumn>()
-    for (let i = 0; i < this.db.columns.length; i++) {
-      byName.set(this.db.columns[i].name, this.db.columns[i])
-    }
-    const numericRollups = new Set([
-      'count',
-      'count_values',
-      'count_unique',
-      'count_empty',
-      'count_not_empty',
-      'sum',
-      'avg',
-      'median',
-      'min',
-      'max',
-      'range',
-      'percent_empty',
-      'percent_not_empty',
-      'percent_checked',
-      'percent_unchecked',
-    ])
-    const numericMemo = new Map<string, boolean>()
-    const isNumericCol = (col: DatabaseColumn, visiting = new Set<string>()): boolean => {
-      if (numericMemo.has(col.id)) return numericMemo.get(col.id)!
-      if (col.type === 'number') return true
-      if (col.type === 'rollup') {
-        const res = numericRollups.has(col.aggregation || 'count')
-        numericMemo.set(col.id, res)
-        return res
-      }
-      if (col.type !== 'formula') return false
-      if (visiting.has(col.id)) return false
-      visiting.add(col.id)
-      const f = (col.formula || '').trim()
-      if (!f) {
-        numericMemo.set(col.id, true)
-        return true
-      }
-      let validProps = true
-      const stripped = f.replace(/\bprop\s*\(\s*(?:"([^"]*)"|'([^']*)')\s*\)/g, (_m, a, b) => {
-        const ref = byName.get(a || b || '')
-        if (!ref || !isNumericCol(ref, visiting)) validProps = false
-        return ' 0 '
-      })
-      visiting.delete(col.id)
-      if (!validProps || /['"]/.test(stripped)) {
-        numericMemo.set(col.id, false)
-        return false
-      }
-      // Comparisons, boolean constants and unknown functions may return text.
-      // Only prune a known arithmetic subset. Everything else is evaluated.
-      const math = stripped.replace(/\b(?:round|floor|ceil|abs|min|max|sqrt|pow)\s*(?=\()/gi, '')
-      const res = /^[0-9+*/%^().,\s-]+$/.test(math)
-      numericMemo.set(col.id, res)
-      return res
-    }
-
     for (let i = 0; i < this.db.columns.length; i++) {
       const c = this.db.columns[i]
       const t = c.type
@@ -721,46 +724,34 @@ export class TableIndex {
       } else if (t === 'created' || t === 'updated') {
         this.metaDateCols.push(c)
       } else if (t === 'rollup' || t === 'formula') {
-        this.computedCols.push({ col: c, numericOnly: isNumericCol(c) })
+        this.computedCols.push(c)
       }
     }
   }
 
-  private prepareSearchPlan(q: string): {
-    q: string
-    hasCase: boolean
-    canMatchNum: boolean
-    canMatchBool: boolean
-    canMatchDate: boolean
-    canMatchId: boolean
-    canMatchNumericComputed: boolean
-  } {
+  private prepareSearchPlan(q: string, lang: string) {
     const hasCase = q.toUpperCase() !== q
-    const canMatchNum = /^[0-9e.+\-%, ]+$/.test(q)
+    // Currency labels may include letters (e.g. US$ and CN¥).
+    const canMatchNum = /^[0-9a-z.+\-%,\s\p{Sc}]+$/u.test(q)
+    const canMatchDate = /^[0-9a-z:+.,\s/→年月日昨今明天-]+$/.test(q)
     const canMatchBool = 'true'.includes(q) || 'false'.includes(q)
-    const canMatchDate = /^[0-9t:.\-z→ ]+$/.test(q)
     const canMatchId =
       canMatchNum ||
       this.idCols.some((ic) => (ic.prefixLower ? ic.prefixLower.includes(q) || q.includes('-') : false))
-    const canMatchNumericComputed = canMatchNum || q.includes('⚠')
-    return { q, hasCase, canMatchNum, canMatchBool, canMatchDate, canMatchId, canMatchNumericComputed }
+    const matches = (s: string) => (hasCase ? s.toLowerCase() : s).includes(q)
+    const matchesNumber = (value: number, c: DatabaseColumn) =>
+      canMatchNum && (matches(String(value)) ||
+        (!!c.format && c.format !== 'plain' && matches(numberLabel(value, c.format, lang))))
+    return { q, lang, hasCase, matches, matchesNumber, canMatchNum, canMatchDate, canMatchBool, canMatchId }
   }
 
   private rowMatchesSearch(
     doc: WorkspaceDoc,
     pos: number,
-    plan: {
-      q: string
-      hasCase: boolean
-      canMatchNum: boolean
-      canMatchBool: boolean
-      canMatchDate: boolean
-      canMatchId: boolean
-      canMatchNumericComputed: boolean
-    },
+    plan: ReturnType<TableIndex['prepareSearchPlan']>,
     evaluator: CellEvaluator,
   ): boolean {
-    const { q, hasCase } = plan
+    const { q, lang, hasCase, matches } = plan
     const p = this.activeRecords[pos]
     // 1. Fast title check (hits >80% of user searches without touching other columns)
     if (p.title) {
@@ -808,35 +799,27 @@ export class TableIndex {
       }
     }
 
-    // 4. Date columns (pruned when query cannot appear in ISO date/range strings)
+    // Date properties keep their raw spelling. Metadata matches the local
+    // calendar day and label, never the UTC transport date.
+    for (const c of this.dateCols) {
+      const raw = props[c.id]
+      if (!raw) continue
+      if (matches(stringifyValue(raw))) return true
+      if (plan.canMatchDate && matches(formattedDate(raw, c.dateFormat, lang))) return true
+    }
     if (plan.canMatchDate) {
-      const dateCols = this.dateCols
-      for (let i = 0; i < dateCols.length; i++) {
-        const raw = props[dateCols[i].id]
-        if (!raw) continue
-        if (typeof raw === 'string') {
-          if (hasCase ? raw.toLowerCase().includes(q) : raw.includes(q)) return true
-        } else if (typeof raw === 'object') {
-          const d = raw as DateRangeValue
-          if (q.includes('→') && stringifyValue(d).toLowerCase().includes(q)) return true
-          if (d.start && (hasCase ? d.start.toLowerCase().includes(q) : d.start.includes(q))) return true
-          if (d.end && (hasCase ? d.end.toLowerCase().includes(q) : d.end.includes(q))) return true
-        }
-      }
-      const metaCols = this.metaDateCols
-      for (let i = 0; i < metaCols.length; i++) {
-        const c = metaCols[i]
-        const iso = new Date(c.type === 'created' ? p.created : p.updated).toISOString()
-        if (iso.toLowerCase().includes(q)) return true
+      for (const c of this.metaDateCols) {
+        const date = new Date(c.type === 'created' ? p.created : p.updated)
+        if (!Number.isFinite(+date)) continue
+        if (matches(dateText(date, true, 'short', lang))) return true
+        if (c.dateFormat !== 'short' && matches(dateText(date, true, c.dateFormat, lang))) return true
       }
     }
 
-    // 5. Numeric & boolean columns (pruned when query cannot match numbers/booleans)
     if (plan.canMatchNum) {
-      const numCols = this.numCols
-      for (let i = 0; i < numCols.length; i++) {
-        const raw = props[numCols[i].id]
-        if (raw != null && raw !== '' && String(raw).includes(q)) return true
+      for (const c of this.numCols) {
+        const raw = props[c.id]
+        if (typeof raw === 'number' ? plan.matchesNumber(raw, c) : raw != null && matches(String(raw))) return true
       }
     }
     if (plan.canMatchBool) {
@@ -855,16 +838,10 @@ export class TableIndex {
       }
     }
 
-    // 6. Computed columns (formula/rollup): skip strictly-numeric formulas when query is non-numeric!
-    const computedCols = this.computedCols
-    for (let i = 0; i < computedCols.length; i++) {
-      const { col: c, numericOnly } = computedCols[i]
-      if (numericOnly && !plan.canMatchNumericComputed) continue
+    // Even pure arithmetic can produce a searchable error message.
+    for (const c of this.computedCols) {
       const val = this.readCellFast(doc, pos, c, evaluator)
-      if (val != null && val !== '') {
-        const s = stringifyValue(val)
-        if (hasCase ? s.toLowerCase().includes(q) : s.includes(q)) return true
-      }
+      if (typeof val === 'number' ? plan.matchesNumber(val, c) : matches(stringifyValue(val))) return true
     }
     return false
   }
@@ -1139,7 +1116,8 @@ export class TableIndex {
 
     const dayCtx = createDayContext()
     const filtersSig = filters.length ? JSON.stringify(filters) : ''
-    const searchScope = `${this.version}|${dayCtx.today}|${subitems}|${logic}|${filtersSig}`
+    const lang = opts.lang || 'zh'
+    const searchScope = `${this.version}|${dayCtx.today}|${lang}|${subitems}|${logic}|${filtersSig}`
     const cacheKey = opts.bypassCache
       ? ''
       : `${searchScope}|${q}|${sorts.length ? JSON.stringify(sorts) : ''}`
@@ -1176,7 +1154,7 @@ export class TableIndex {
     const checkParents = subitems === 'parents'
     const checkChildren = subitems === 'children'
 
-    const searchPlan = q ? this.prepareSearchPlan(q) : null
+    const searchPlan = q ? this.prepareSearchPlan(q, lang) : null
     if (usePrefixCandidates && searchPlan) {
       const prev = this.lastSearchMatches!
       for (let i = 0; i < prev.length; i++) {

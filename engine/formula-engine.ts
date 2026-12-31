@@ -1008,6 +1008,7 @@ const OP_CALL_FN = 24
 const OP_ROUND_FAST = 25
 const OP_EMPTY = 26
 const OP_TO_BOOL = 27
+const OP_ARRAY = 28
 
 export interface BytecodeProgram {
   ops: Int32Array
@@ -1073,6 +1074,12 @@ function compileBytecode(ast: AstNode): BytecodeProgram | null {
       case 'literal':
       case 'bool': {
         ops.push(OP_CONST, addConst(node.value))
+        return true
+      }
+      case 'array': {
+        const items = node.items || []
+        for (const item of items) if (!emit(item, locals)) return false
+        ops.push(OP_ARRAY, items.length)
         return true
       }
       case 'ident': {
@@ -1307,6 +1314,13 @@ export function executeBytecode(
         case OP_CONST:
           vmStack[sp++] = consts[ops[ip++]]
           break
+        case OP_ARRAY: {
+          const start = sp - ops[ip++]
+          const items = vmStack.slice(start, sp)
+          sp = start
+          vmStack[sp++] = checkResult(items)
+          break
+        }
         case OP_PROP: {
           const propIdx = ops[ip++]
           vmSp = sp

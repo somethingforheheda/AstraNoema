@@ -149,6 +149,14 @@ pub fn hidden(doc: &J, p: &J) -> bool {
     }
     false
 }
+pub fn record_host(doc: &J, d: &J) -> Result<()> {
+    let pid = d["page"].s();
+    ensure(
+        d.is_object() && (!doc["pages"][pid]["locked"].yes() || doc["contentHosts"][pid].yes()),
+        423,
+        "Database page is locked",
+    )
+}
 pub fn page<'a>(doc: &'a J, pid: &str, write: bool, trash: bool) -> Result<&'a J> {
     let p = &doc["pages"][pid];
     ensure(
@@ -159,12 +167,7 @@ pub fn page<'a>(doc: &'a J, pid: &str, write: bool, trash: bool) -> Result<&'a J
     if write {
         ensure(!p["locked"].yes(), 423, "Page is locked")?;
         if p["db"].yes() {
-            let d = &doc["dbs"][p["db"].s()];
-            ensure(
-                d.is_object() && !doc["pages"][d["page"].s()]["locked"].yes(),
-                423,
-                "Database page is locked",
-            )?;
+            record_host(doc, &doc["dbs"][p["db"].s()])?;
         }
     }
     Ok(p)

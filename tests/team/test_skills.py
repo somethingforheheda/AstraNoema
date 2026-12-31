@@ -326,3 +326,26 @@ def test_revoked_shared_instruction_cannot_save_a_late_reply(models, tmp_path):
     assert (checkpoint / "resumed").is_file() and "error" in result[-1]
     assert not request(owner, "settings")["chats"]
     assert request(owner, "settings")["usage"] == 1
+
+
+def test_saved_skill_and_file_use_the_same_text_rules(server):
+    _, owner, _ = server
+    draft = {"name": "笔记整理", "prompt": "段落一\n\t段落二", "options": {"description": "说明\n第二行"}}
+    (saved,) = custom(request(owner, "skill", **draft))
+    for patch in [
+        {"name": "跨\n行"},
+        {"name": "跨\r行"},
+        {"prompt": "控制\x01字符"},
+        {"options": {"description": "不可见\x7f"}},
+        {"options": {"license": "\x85"}},
+        {"options": {"compatibility": "说明\x0b"}},
+    ]:
+        invalid = {**draft, **patch}
+        request(owner, "skill", 422, **invalid)
+        request(owner, "skill", 422, id=saved["id"], **invalid)
+        request(owner, "skill-export", 422, skillFile=invalid)
+    assert custom(request(owner, "settings")) == [saved]
+    source = request(owner, "skill-export", skillFile={k: saved[k] for k in draft})
+    result = request(owner, "skill-import", **source)
+    assert result["name"] == draft["name"] and result["prompt"] == draft["prompt"]
+    assert result["options"]["description"] == draft["options"]["description"]

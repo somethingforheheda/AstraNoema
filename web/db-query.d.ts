@@ -3,7 +3,7 @@ import type * as Engine from '../engine/query.js'
 import type {FilterRule, View} from './types.js'
 export {
   QuerySession, TableIndex, UNARY_FILTERS, isEmptyValue, stringifyValue,
-  extractDayRange, localDayKey, shiftDaysKey, invalidateDatabaseIndex,
+  extractDayRange, clockPart, formattedDate, numberLabel, localDayKey, shiftDaysKey, invalidateDatabaseIndex,
 } from '../engine/query.js'
 
 // Queries return the original objects from doc.pages. Pin callbacks to the

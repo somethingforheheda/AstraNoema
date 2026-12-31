@@ -194,3 +194,95 @@ for (const mode of ['first group', 'second group', 'series'])
       }
     }),
   )
+
+test('column grouping clears the subgroup on promotion and removal', async () =>
+  withWorkspace(async (base, browser) => {
+    const { p, sync, save, errors } = await tableFixture(base, browser, {
+      fields: ['status', 'priority', 'category'].map(id => [id, 'select', ['A']]),
+      rows: [{ status: 'A', priority: 'A', category: 'A' }],
+      view: { group: 'status', subGroup: 'priority' },
+    })
+    try {
+      const change = async (col, remove = false) => {
+        await p.locator('.head-cell[data-col="' + col + '"] .head-name').click()
+        await p.locator('#pop .submenu-trigger').filter({ hasText: /^(群组|Group)$/ }).click()
+        const choose = p.locator('.submenu-layer .item').filter({ hasText: remove ? /取消分组|Remove grouping/ : /按「|Group by “/ })
+        await Promise.all([save(), choose.click()])
+        const view = (await sync()).pages.host.blocks[0].views[0]
+        assert.equal(view.group, remove ? '' : col)
+        assert.equal(view.subGroup, undefined)
+      }
+      await change('priority')
+      await change('priority', true)
+      await change('category')
+      assert.deepEqual(errors, [])
+    } finally {
+      await p.close()
+    }
+  }))
+
+test('board rejects an occupied single reverse relation without highlighting or creating a row', async () =>
+  withWorkspace(async (base, browser) => {
+    const rows = [{ next: ['task1'] }, { prev: ['task0'] }, {}]
+    const { p, props, changes, errors } = await tableFixture(base, browser, {
+      fields: [
+        ['next', 'relation', [], { target: 'worklog', mirror: 'prev' }],
+        ['prev', 'relation', [], { target: 'worklog', mirror: 'next', single: true }],
+      ],
+      rows, view: { layout: 'board', group: 'next' },
+    })
+    try {
+      const busy = p.locator('.card-section').filter({ has: p.locator('.group-label[data-group-key="table:task1"]') })
+      await busy.locator('.record-card').waitFor()
+      assert.equal(await busy.locator('.card-add, .group-heading .icon-btn').count(), 0)
+      assert.equal(await p.locator('.card-add').count(), 1)
+      const source = p.locator('.record-card[data-row="task2"]')
+      const dataTransfer = await p.evaluateHandle(() => new DataTransfer())
+      await source.dispatchEvent('dragstart', { dataTransfer })
+      await busy.dispatchEvent('dragover', { dataTransfer })
+      assert.ok(!(await busy.evaluate(el => el.classList.contains('drop-over'))))
+      await busy.dispatchEvent('drop', { dataTransfer })
+      await p.locator('.toast', { hasText: /已有记录占用|one allowed record/ }).waitFor()
+      await source.dispatchEvent('dragend', { dataTransfer })
+      assert.deepEqual(await props(), rows)
+      assert.deepEqual(changes, [])
+      assert.deepEqual(errors, [])
+    } finally {
+      await p.close()
+    }
+  }))
+
+test('database search matches the rendered date, money, percentage and calculation error', async () =>
+  withWorkspace(async (base, browser) => {
+    const { p, cell, errors } = await tableFixture(base, browser, {
+      fields: [
+        ['due', 'date', [], { dateFormat: 'long' }],
+        ['cost', 'number', [], { format: 'CNY' }],
+        ['rate', 'number', [], { format: 'percent' }],
+        ['total', 'formula', [], { formula: '1 / prop("rate")' }],
+      ],
+      rows: [
+        { due: '2026-06-15', cost: 12345, rate: 0.5 },
+        { due: '2026-06-16', cost: 30, rate: 0 },
+      ],
+    })
+    try {
+      const samples = []
+      for (const [index, column] of [[0, 'due'], [0, 'cost'], [0, 'rate'], [1, 'total']]) {
+        samples.push([index, (await cell(index, column).innerText()).trim()])
+      }
+      assert.deepEqual(samples.map(([, label]) => label), ['2026年6月15日', '¥12,345.00', '50%', '计算结果无效'])
+      await p.locator('.database .search-action').first().click()
+      const field = p.locator('.db-search input')
+      for (const [index, text] of samples) {
+        await field.fill('no-results')
+        await cell(index, 'cost').waitFor({ state: 'hidden' })
+        await field.fill(text)
+        await cell(index, 'cost').waitFor()
+        assert.equal(await cell(1 - index, 'cost').count(), 0, text)
+      }
+      assert.deepEqual(errors, [])
+    } finally {
+      await p.close()
+    }
+  }))

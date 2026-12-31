@@ -200,7 +200,7 @@ function databaseHeading(ctx) {
 function redrawRows(ctx) {
   const doc = S.doc;
   if (!doc) return;
-  ctx.rows = query(doc, ctx.db, filteredView(ctx), S.query[ctx.b.id] || "");
+  ctx.rows = query(doc, ctx.db, filteredView(ctx), S.query[ctx.b.id] || "", { lang: pref.lang });
   ctx.drawn = ctx.rows;
   ctx.drawnIndex = new Map(ctx.rows.map((p, i) => [p.id, i]));
   const view = ctx.root.querySelector(".db-canvas");

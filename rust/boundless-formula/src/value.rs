@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", content = "v")]
@@ -10,9 +11,10 @@ pub enum Value {
     Bool(bool),
     Number(f64),
     Str(String),
-    DateRange { start: String, end: Option<String> },
+    // Clones retain object identity for JS list equality and Map keys.
+    DateRange { start: Arc<str>, end: Option<String> },
     PageRef { id: String, name: String },
-    List(Vec<Value>),
+    List(Arc<[Value]>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,7 +80,7 @@ impl Value {
                 if let Some(start) = map.get("start").and_then(|x| x.as_str()) {
                     let end = map.get("end").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
                     return Value::DateRange {
-                        start: start.to_string(),
+                        start: start.into(),
                         end,
                     };
                 }
@@ -108,7 +110,7 @@ impl Value {
             Value::Str(s) => serde_json::Value::String(s.clone()),
             Value::DateRange { start, end } => {
                 let mut m = serde_json::Map::new();
-                m.insert("start".into(), serde_json::Value::String(start.clone()));
+                m.insert("start".into(), serde_json::Value::String(start.to_string()));
                 if let Some(e) = end {
                     m.insert("end".into(), serde_json::Value::String(e.clone()));
                 }
@@ -159,7 +161,7 @@ impl Value {
                         return format!("{start} → {e}");
                     }
                 }
-                start.clone()
+                start.to_string()
             }
             Value::PageRef { name, .. } => name.clone(),
             Value::List(items) => items.iter().map(Value::scalar).collect::<Vec<_>>().join(", "),
@@ -194,7 +196,7 @@ impl Value {
 
     pub fn as_list(&self) -> Vec<Value> {
         match self {
-            Value::List(items) => items.clone(),
+            Value::List(items) => items.to_vec(),
             other => vec![other.clone()],
         }
     }
@@ -210,7 +212,7 @@ impl Value {
             (CompareKey::Bool(x), CompareKey::Bool(y)) => x == y,
             (CompareKey::Num(x), CompareKey::Num(y)) => x == y,
             (CompareKey::Str(x), CompareKey::Str(y)) => x == y,
-            (CompareKey::List(x), CompareKey::List(y)) => x == y,
+            (CompareKey::List(x), CompareKey::List(y)) => Arc::ptr_eq(&x, &y),
             _ => false,
         }
     }
@@ -235,7 +237,7 @@ impl Value {
             Value::Bool(b) => CompareKey::Bool(*b),
             Value::Number(n) => CompareKey::Num(*n),
             Value::Str(s) => CompareKey::Str(s.clone()),
-            Value::DateRange { start, .. } => CompareKey::Str(start.clone()),
+            Value::DateRange { start, .. } => CompareKey::Str(start.to_string()),
             Value::PageRef { name, .. } => CompareKey::Str(name.clone()),
             Value::List(items) => CompareKey::List(items.clone()),
         }
@@ -253,7 +255,7 @@ enum CompareKey {
     Bool(bool),
     Num(f64),
     Str(String),
-    List(Vec<Value>),
+    List(Arc<[Value]>),
 }
 
 impl CompareKey {
@@ -292,7 +294,7 @@ fn measure_value(v: &Value, capacity: &mut i64) -> FResult<()> {
             if *capacity < 0 {
                 return Err(FormulaError::runtime("结果过长"));
             }
-            for item in items {
+            for item in items.iter() {
                 measure_value(item, capacity)?;
             }
             return Ok(());

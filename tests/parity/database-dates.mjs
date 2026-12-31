@@ -241,3 +241,26 @@ test('range endpoints stay editable and a missing bulk target is never silently 
   assert.equal((await props())[0].due,'2026-12-16')
   assert.deepEqual(errors,[])
 }))
+
+test('Timeline keeps invalid ends at their start and lists invalid starts under No date', async () =>
+  withWorkspace(async (base, browser) => {
+    const now = new Date()
+    const start = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-15'
+    const rows = [{ due: start }, { due: { start, end: '2000-01-01' } }, { due: '2026-02-30' }]
+    const { p, props, errors } = await tableFixture(base, browser, {
+      fields: [['due', 'date']], rows, view: { layout: 'timeline', date: 'due' },
+    })
+    try {
+      await p.locator('.time-row[data-row="task0"] .time-entry').waitFor()
+      const bar = p.locator('.time-row[data-row="task1"] .time-entry')
+      assert.match(await bar.getAttribute('data-tip'), /结束日期无效|correct its end date/)
+      assert.equal(await bar.locator('.time-handle').count(), 0)
+      assert.equal(await p.locator('.time-entry').count(), 2)
+      await p.locator('.calendar-controls button').filter({ hasText: /无日期 1|No date 1/ }).click()
+      await p.locator('#pop .item').filter({ hasText: 'Item 2' }).waitFor()
+      assert.deepEqual(await props(), rows)
+      assert.deepEqual(errors, [])
+    } finally {
+      await p.close()
+    }
+  }))

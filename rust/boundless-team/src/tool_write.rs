@@ -300,6 +300,105 @@ fn remove_tree(doc: &mut J, pid: &str, idx: usize, stamp: i64, keep_parent: bool
     }
     Ok(json!({"removed_block_id":run[0]["id"],"removed_blocks":run.len()}))
 }
+// As in the web editor, prefer surviving siblings in the original lane.
+// An old numeric offset alone must not split a subtree or a column group.
+fn restore_link(doc: &mut J, pid: &str, parent: &str) -> Result<()> {
+    let p = &doc["pages"][pid];
+    let items = doc["pages"][parent]["blocks"].items();
+    if p["db"].yes()
+        || parent.is_empty()
+        || items
+            .iter()
+            .any(|b| b["type"] == "page" && b["page"] == pid)
+    {
+        return Ok(());
+    }
+    page(doc, parent, true, true)?;
+    let slot = &p["removedSlot"];
+    let mut link = block("page", "");
+    link["page"] = pid.into();
+    if ident(slot["id"].s()) && !items.iter().any(|b| b["id"] == slot["id"]) {
+        link["id"] = slot["id"].clone();
+    }
+    let depth = slot["depth"].n();
+    let locate = |key: &str| {
+        items.iter().position(|b| {
+            b["id"] == slot[key]
+                && same_lane(slot, b)
+                && !b["trash"].yes()
+                && !(b["type"] == "page" && tool_api::hidden(doc, &doc["pages"][b["page"].s()]))
+                && !(b["type"] == "database" && doc["dbs"][b["db"].s()]["trash"].yes())
+        })
+    };
+    let root = locate("parent").filter(|&i| depth > 0 && items[i]["depth"].n() == depth - 1);
+    let position = if depth == 0 || root.is_some() {
+        let end = root.map_or(items.len(), |i| subtree_end(items, i));
+        let sibling =
+            |&i: &usize| root.is_none_or(|r| r < i) && i < end && items[i]["depth"].n() == depth;
+        locate("next")
+            .filter(sibling)
+            .or_else(|| {
+                locate("prev")
+                    .filter(sibling)
+                    .map(|i| subtree_end(items, i))
+            })
+            .or(root.map(|_| end))
+    } else {
+        None
+    };
+    let index = if let Some(i) = position {
+        if depth > 0 {
+            link["depth"] = depth.into();
+        }
+        inherit_slot(&mut link, slot);
+        i
+    } else {
+        let mut at = p["removedAt"]
+            .as_u64()
+            .map_or(items.len(), |n| (n as usize).min(items.len()));
+        while at < items.len()
+            && (items[at]["depth"].n() > 0
+                || at > 0
+                    && items[at]["columns"].yes()
+                    && items[at]["columns"] == items[at - 1]["columns"])
+        {
+            at += 1;
+        }
+        at
+    };
+    let host = &mut doc["pages"][parent];
+    host["blocks"].list_mut()?.insert(index, link);
+    host["updated"] = now().into();
+    Ok(())
+}
+fn restore(doc: &mut J, pid: &str) -> Result<()> {
+    let mut roots = HashSet::new();
+    let mut id = pid.to_owned();
+    let mut count = 0;
+    while let Some(p) = doc["pages"].get(&id) {
+        require(count < 140, "Invalid parent")?;
+        count += 1;
+        require(
+            !doc["dbs"][p["db"].s()]["trash"].yes(),
+            "Restore the database from Trash in the web app first.",
+        )?;
+        let parent = p["parent"].s().to_owned();
+        if p["trash"].yes() || p.get("removedAt").is_some() || p.get("removedSlot").is_some() {
+            page(doc, &id, true, true)?;
+            if p["trash"].yes() {
+                roots.insert(id.clone());
+            }
+            restore_link(doc, &id, &parent)?;
+            let p = &mut doc["pages"][&id];
+            for key in ["trash", "removedAt", "removedSlot"] {
+                p.drop_key(key);
+            }
+        }
+        id = parent;
+    }
+    tool_db::reconcile_restored(doc, &roots)
+}
+
 fn reorder(p: &mut J, ids: &J) -> Result<J> {
     let pos = map_strings(ids)
         .enumerate()
@@ -342,7 +441,8 @@ fn textual(b: &J) -> bool {
     )
 }
 fn replace(p: &mut J, a: &J) -> Result<J> {
-    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new("<[^>]*>").unwrap());
+    use crate::refs::{attr, tokens, MARK};
+    use html5gum::Token;
     let from = a["old"].s();
     let to = a["new"].s();
     require(!from.is_empty(), "Expected nonempty text")?;
@@ -357,12 +457,49 @@ fn replace(p: &mut J, a: &J) -> Result<J> {
         let mut out = String::new();
         let mut start = 0;
         let prior = n;
-        for (end, stop) in TAG
-            .find_iter(source)
-            .map(|m| (m.start(), m.end()))
-            .chain(std::iter::once((source.len(), source.len())))
-        {
-            let part = &source[start..end];
+        // Preserve original markup byte-for-byte. A protected element can
+        // contain further spans, including spans of the same tag name.
+        let mut protected = Vec::new();
+        let mut depth = 0;
+        for token in tokens(source).map(Some).chain(std::iter::once(None)) {
+            let editable = depth == 0;
+            let (end, stop) = match token {
+                Some(Token::StartTag(t)) => {
+                    if !t.self_closing && t.name.as_slice() != b"br" {
+                        if depth > 0 {
+                            if t.name.as_slice() == protected {
+                                depth += 1;
+                            }
+                        } else if attr(&t, "contenteditable").eq_ignore_ascii_case("false")
+                            || ["data-bl-equation", "data-person", "data-ref", MARK]
+                                .iter()
+                                .any(|k| t.attributes.contains_key(k.as_bytes()))
+                        {
+                            protected = t.name.to_vec();
+                            depth = 1;
+                        }
+                    }
+                    (t.span.start, t.span.end)
+                }
+                Some(Token::EndTag(t)) => {
+                    if depth > 0 && t.name.as_slice() == protected {
+                        depth -= 1;
+                    }
+                    (t.span.start, t.span.end)
+                }
+                Some(Token::Comment(t)) => (t.span.start, t.span.end),
+                Some(Token::Doctype(t)) => (t.span.start, t.span.end),
+                Some(_) => continue,
+                None => (source.len(), source.len()),
+            };
+            let part = source.get(start..end).ok_or_else(invalid)?;
+            let tag = source.get(end..stop).ok_or_else(invalid)?;
+            start = stop;
+            if !editable {
+                out += part;
+                out += tag;
+                continue;
+            }
             let decoded = html_escape::decode_html_entities(part);
             let count = decoded.matches(from).count();
             if count > 0 {
@@ -374,8 +511,7 @@ fn replace(p: &mut J, a: &J) -> Result<J> {
             } else {
                 out += part;
             }
-            out += &source[end..stop];
-            start = stop;
+            out += tag;
         }
         if n > prior {
             changed.push(b["id"].clone());
@@ -626,23 +762,7 @@ pub fn write(
             }
         }
         "trash_page" => doc["pages"][id]["trash"] = stamp.into(),
-        "restore_page" => {
-            require(
-                !doc["dbs"][doc["pages"][id]["db"].s()]["trash"].yes(),
-                "Restore the database from Trash in the web app first.",
-            )?;
-            let mut parent = id.to_string();
-            let mut count = 0;
-            while let Some(obj) = doc["pages"].get_mut(&parent) {
-                require(count < 140, "Invalid parent")?;
-                count += 1;
-                if obj["trash"].yes() {
-                    ensure(!obj["locked"].yes(), 423, "Ancestor is locked")?;
-                    obj.drop_key("trash");
-                }
-                parent = obj["parent"].s().to_string();
-            }
-        }
+        "restore_page" => restore(doc, id)?,
         "append_markdown" => {
             require(
                 !doc["pages"][id]["database"].yes(),
@@ -681,7 +801,7 @@ pub fn write(
                     "Specify text, type or checked",
                 )?;
                 if let Some(typ) = a.get("type") {
-                    b["type"] = typ.clone();
+                    crate::tool_design::change_type(b, typ)?;
                 }
                 if let Some(t) = a.get("text") {
                     b["html"] = escape(t.s()).into();

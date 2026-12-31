@@ -5,7 +5,7 @@ import {compileFormula} from '../public/formula.js'
 import {mergeChanges,collectMedia} from '../public/storage.js'
 import {clockPart,readSpan,resizeSpan,spanValue} from '../public/calendar-range.js'
 import {cell,query,col,column,renameOption,removeColumn,groupBy,calculate,parseCell,delimited,parseDelimited,
-  newView,visibleCols,validateDoc,clone,value,movePage,trashPage,trashDatabase,purgePage,purgeDatabase,restorePage,trashed,copyPage,dayKey,
+  setViewGroup,reconcileViewColumn,newView,visibleCols,validateDoc,clone,value,movePage,trashPage,trashDatabase,purgePage,purgeDatabase,restorePage,trashed,copyPage,dayKey,
   safeURL,newPage,createDB,workspace,workspaceName,windowTitle,row,setCell,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,applyMultiDelta,reorderList,pageSearchText,searchTarget,inferType,normalizeDateText,parsePersonCell,personMatcher} from '../public/model.js'
 function fixture(){
   const d=validateDoc(exampleWorkspace()),p=d.pages.library,b=p.blocks[1],db=d.dbs[b.db],v=b.views[0]
@@ -955,4 +955,23 @@ test('purging a record cleans only permitted incoming relations',()=>{
   assert.deepEqual(editable.props.no,links)
   assert.deepEqual(locked,snapshot)
   assert.deepEqual(source.order,[b.id])
+})
+
+test('changing or removing the primary group cannot revive a stale subgroup', () => {
+  const v = newView('table','Tasks',{group:'status',subGroup:'priority'})
+  setViewGroup(v,'category')
+  assert.equal(v.subGroup,'priority')
+  setViewGroup(v,'priority')
+  assert.equal(v.group,'priority')
+  assert.ok(!('subGroup' in v))
+  v.subGroup='status'
+  setViewGroup(v,'')
+  setViewGroup(v,'category')
+  assert.ok(!('subGroup' in v))
+  for(const type of [undefined,'file']){
+    v.group='status'
+    v.subGroup='priority'
+    reconcileViewColumn(v,'status',type)
+    assert.ok(!('group' in v)&&!('subGroup' in v))
+  }
 })

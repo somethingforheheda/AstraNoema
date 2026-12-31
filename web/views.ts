@@ -2,7 +2,7 @@ import type {Anchor,DatabaseContext,DatabaseView,FilterState,Person,Rule,Sort} f
 import type {Column,Database,Page,TeamDatabaseTools,View} from './types.js'
 import type {ElementProps,PopoverElement,RectLike,UIElement} from './ui.js'
 import {S,copyAccess,change,title,pageURL,viewOwner} from './state.js'
-import {column,viewDateColumn,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
+import {column,viewDateColumn,setViewGroup,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
 import {$,$$,isComposingInput,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,item,line,label,note,pop,dismiss,pos,toast,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu,pageIcon} from './ui.js'
 import {typeIcon,typeName,viewChange,viewEditor,addChartMeasure,recordChange,propertySettings,chooseColumnType} from './properties.js'
 import {choiceFilter,singleProperty,choiceValues,filterState,filteredView,filterKey,keepFilters,canBrowse} from './view-filters.js'
@@ -546,7 +546,7 @@ export function sorts(ctx:DatabaseContext,target:Target,c?:Column){
 function groups(ctx:DatabaseContext,target:Target,callback?:()=>void){
   const r=pos(target),{v,db}=ctx
   const edit=viewEditor(ctx)
-  const set=(id:string)=>{if(edit(({v})=>{v.group=id;if(!id||v.subGroup===id)delete v.subGroup;v.collapsed=[]}))callback?.()}
+  const set=(id:string)=>{if(edit(({v})=>setViewGroup(v,id)))callback?.()}
   const setSub=(id:string)=>{if(edit(({v})=>{if(!id)delete v.subGroup;else v.subGroup=id}))callback?.()}
   const allowSub=Boolean(v.group&&['table','board'].includes(v.layout))
   const subMenu=()=>{

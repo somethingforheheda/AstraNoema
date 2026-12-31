@@ -92,7 +92,7 @@ function integer(v, min, max, zero = false) {
 }
 function rule(raw, start) {
   const items = /* @__PURE__ */ new Map();
-  for (const part of raw.toUpperCase().split(";")) {
+  for (const part of raw.toUpperCase().replace(/;+$/, "").split(";")) {
     const [k, v, extra] = part.split("=");
     if (!v || extra !== void 0 || items.has(k) || v.length > 2048) throw malformed();
     if (!["FREQ", "COUNT", "UNTIL", "INTERVAL", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "WKST"].includes(k)) throw unsupported(k);
@@ -212,11 +212,12 @@ function getLine(properties, name) {
 const get = (props, name) => getLine(props, name)?.value.trim() || "";
 function readDateList(properties, name, zone, first) {
   const dates = [];
+  if (!first) return dates;
   for (const p of properties.filter((p2) => p2.name === name)) {
     if (p.params.get("VALUE") === "PERIOD") throw unsupported("RDATE PERIOD");
     for (const value of p.value.split(",")) {
       const s = parseStamp({ ...p, value }, zone);
-      if (!first || first.allDay !== s.allDay) throw invalidDate();
+      if (first.allDay !== s.allDay) throw invalidDate();
       dates.push(s);
       if (dates.length > 5e3) throw overflow();
     }

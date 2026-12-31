@@ -6,7 +6,7 @@ import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo
 import {h, div, span, icon, btn, ib, item, label, line, note, pop, pos, dismiss, checkbox, L, toast, copyText, stop, input} from './ui.js'
 import {canSetRelation, editCell, viewChange, recordChange} from './properties.js'
 import {recordTemplate} from './views.js'
-import {canAddInGroup, groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
+import {canAddInGroup, occupiedGroup, groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
 import {touchMove, markEdge, animateUI} from './motion.js'
 import {filteredView} from './view-filters.js'
 function requireDoc() {
@@ -87,7 +87,8 @@ function parentPicker(ctx, p, r) {
 }
 function moveGroup(ctx, p, key, c = column(ctx.db, ctx.v.group)) {
   const doc = S.doc;
-  if (!doc || !c || p.locked || groupLocked(ctx, c, key) || !isRegroup(p, c, key)) return;
+  if (!doc || !c || p.locked || !isRegroup(p, c, key)) return;
+  if (groupLocked(ctx, c, key)) return toastReadOnlyGroup(occupiedGroup(c, key));
   const next = groupValue(doc, c, key);
   if (canSetRelation(doc, c, p, next)) setCell(doc, p, c, next);
 }
@@ -433,7 +434,7 @@ class DatabaseRowsController {
         return;
       }
       const info = dropInfo(current, source);
-      if (info.locked) return toastReadOnlyGroup();
+      if (info.locked) return toastReadOnlyGroup(info.occupied);
       if (info.fixedOrder && !info.regroup) return toastSortOrder(current);
       recordChange(current, source, !info.fixedOrder, () => {
         if (!info.fixedOrder) {
@@ -483,7 +484,7 @@ class DatabaseRowsController {
           S.drag = null;
           if (!source || source.locked) return;
           if (!isRegroup(source, item2.prop, item2.groupKey)) return;
-          if (groupLocked(liveCtx, item2.prop, item2.groupKey)) return toastReadOnlyGroup();
+          if (groupLocked(liveCtx, item2.prop, item2.groupKey)) return toastReadOnlyGroup(occupiedGroup(item2.prop, item2.groupKey));
           recordChange(liveCtx, source, false, () => moveGroup(liveCtx, source, item2.groupKey));
         };
       }

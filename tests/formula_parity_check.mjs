@@ -8,7 +8,8 @@
  * - 26 round-1 peer-review boundary cases
  * - 19 round-2 peer-review extra cases (large round-trip ints, >u128 hex, U+0085 NEL, slash/short dates)
  * - 6 additional regression cases (valid short/slash dates, huge hex overflow, multi-codepoint ZWJ)
- * - 19 round-3 dates plus calendar, whitespace and time-range checks
+ * - Round-3 dates plus calendar, whitespace and time-range checks
+ * - Numeric formatting, date clipping, identity, and locale-aware sorting
  *
  * Self-contained with zero personal/machine-specific paths and explicit expected outcomes.
  * Usage:
@@ -133,9 +134,34 @@ const orig69 = [
   ['err_repeat_limit', 'repeat("a", 40000)'],
 ]
 
-// 26 round-1 + 19 round-2 + 6 extra explicit expectation cases:
+// Boundary cases with explicit expectations:
 // [id, source, { ok: true, value } | { ok: false }]
+const parityCases = [
+  ...['300000, "years"', '2147483647, "years"', '1000000000000, "days"',
+    '-1000000000000, "weeks"', '1e25, "seconds"'].map((args, i) =>
+    ['clip_' + i, 'dateAdd("2026-01-01", ' + args + ')', { ok: false, error: '日期无效' }]),
+  ['half', 'formatNumber(2.5, "number", 0)', { ok: true, value: '3' }],
+  ['half_zero', 'formatNumber(0.5, "number", 0)', { ok: true, value: '1' }],
+  ['half_negative', 'formatNumber(-1.005, "number", 2)', { ok: true, value: '-1.01' }],
+  ['half_carry', 'formatNumber(999.995, "CAD", 2)', { ok: true, value: 'CA$1,000.00' }],
+  ['half_percent', 'formatNumber(0.005, "percent", 0)', { ok: true, value: '1%' }],
+  ['cad', 'formatNumber(10, "CAD", 2)', { ok: true, value: 'CA$10.00' }],
+  ['peso', 'formatNumber(10, "PHP", 2)', { ok: true, value: '₱10.00' }],
+  ['currency_spacing', 'formatNumber(10, "CHF", 2)', { ok: true, value: 'CHF\u00a010.00' }],
+  ['zero_key', 'length(unique([0, -0]))', { ok: true, value: 1 }],
+  ['list_key', 'length(unique([[1, 2], "1, 2"]))', { ok: true, value: 2 }],
+  ['range_key', 'length(unique([dateRange("2026-01-01","2026-01-02"), "2026-01-01 → 2026-01-02"]))', { ok: true, value: 2 }],
+  ['list_instances', '[1, 2] == [1, 2]', { ok: true, value: false }],
+  ['same_list', 'let(x, [1, 2], x == x && length(unique([x, x])) == 1)', { ok: true, value: true }],
+  ['same_range', 'let(x, dateRange("2026-01-01","2026-01-02"), length(unique([x,x])))', { ok: true, value: 1 }],
+  ['page_id', 'prop("before") == prop("after")', { ok: true, value: true }],
+  ['page_list', '[prop("before")] == [prop("after")]', { ok: true, value: false }],
+  ['page_unique', 'join(unique([prop("before"),prop("after")]), ",")', { ok: true, value: '新标题' }],
+  ['sort_digits', 'join(sort(["item2","item10","item1"]), ",")', { ok: true, value: 'item1,item2,item10' }],
+  ['sort_zh', 'join(sort(["周2","阿10","阿2"]), ",")', { ok: true, value: '阿2,阿10,周2' }],
+]
 const edgeCasesWithExpectations = [
+  ...parityCases,
   // Round-1 26 cases
   ['r1_01', 'length(split("🐱",""))', { ok: true, value: 1 }],
   ['r1_02', 'length("🐱")', { ok: true, value: 1 }],
@@ -244,7 +270,10 @@ const cases = [
   ...edgeCasesWithExpectations.map(([id, source, expected, localDate = referenceDate]) => ({
     id,
     source,
-    props: {},
+    props: {
+      before: { __pageRef: true, id: 'page1', name: '旧标题' },
+      after: { __pageRef: true, id: 'page1', name: '新标题' },
+    },
     related: {},
     record_id: 'r_edge',
     now_ms: FIXED_NOW_MS,
@@ -304,6 +333,7 @@ for (const c of cases) {
 
   const nr = rustMap.get(c.id)
   assert.ok(nr, `missing rust result for ${c.id}`)
+  if (parityCases.some(([id]) => id === c.id)) assert.ok(nr.bc_supported, c.id)
   if (nr.bc_supported) rustBcCovered++
 
   const okAgree = tsAstOk === tsBcOk && tsAstOk === nr.ast_ok && (!nr.bc_supported || nr.bc_ok === tsAstOk)
@@ -320,6 +350,8 @@ for (const c of cases) {
   if (c.expected) {
     if (c.expected.ok !== tsAstOk) {
       expAgree = false
+    } else if (c.expected.error) {
+      expAgree = [tsAstErr, tsBcErr, nr.ast_err, nr.bc_err].every(error => error === c.expected.error)
     } else if (c.expected.ok) {
       expAgree = JSON.stringify(exactCanon(tsAstVal)) === JSON.stringify(exactCanon(c.expected.value))
     }

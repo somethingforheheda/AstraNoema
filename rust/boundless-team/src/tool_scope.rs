@@ -157,7 +157,12 @@ impl<'a> View<'a> {
             if s.role(id) == 0 {
                 continue;
             }
-            let mut p = project_page(s, raw(s.db, "pages", id)?)?;
+            let original = raw(s.db, "pages", id)?;
+            // Keep the host read-only. Its projected lock does not lock records.
+            if s.role(id) == CONTENT && !original["locked"].yes() && !original["db"].yes() {
+                doc["contentHosts"][id] = true.into();
+            }
+            let mut p = project_page(s, original)?;
             if p["database"].yes() && !p["blocks"].yes() {
                 p["locked"] = true.into();
             }
@@ -173,7 +178,11 @@ impl<'a> View<'a> {
                 if name == "list_databases" && args["page_id"] == pid.as_str() {
                     continue;
                 }
-                let parent = project_page(base, raw(s.db, "pages", pid)?)?;
+                let original = raw(s.db, "pages", pid)?;
+                if base.role(pid) == CONTENT && !original["locked"].yes() {
+                    doc["contentHosts"][pid] = true.into();
+                }
+                let parent = project_page(base, original)?;
                 let mut stub = crate::markdown::new_page("", "", "")?;
                 stub["id"] = pid.as_str().into();
                 stub["locked"] = parent["locked"].yes().into();
