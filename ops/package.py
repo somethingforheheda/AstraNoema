@@ -44,7 +44,7 @@ transfer-boundary.test.ts transfer-boundary.test.js view-filters.test.ts view-fi
 virtual-engine.test.ts virtual-engine.test.js containers_check.py test_team_container.py test_release.py
 """.split()
 RUNTIME = {'notebook_api.py', 'requirements-team.txt', 'LICENSE'}
-SOURCE = {'.github/workflows/ci.yml', 'README.md', 'README.en.md', 'BUGS.md', 'CHANGELOG.md',
+SOURCE = {'.github/workflows/ci.yml', 'README.md', 'README.en.md', 'CHANGELOG.md',
           'SECURITY.md', 'CONTRIBUTING.md', '.gitignore', '.dockerignore', 'Dockerfile', 'compose.yaml',
           'package.json', 'media_store.py', 'boundless.py', 'ops/__init__.py', 'ops/team-container.sh',
           'ops/font-subsets.py', 'ops/typst-assets.py', 'ops/package.py', 'ops/deploy.py', 'ops/verify.py',

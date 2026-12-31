@@ -10,10 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  # Keep Neon tracker pushes from cancelling an in-flight code check.
-  # Both queues run the same jobs. PRs and manual runs keep their existing policy.
-  group: >-
-    ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'docs(bugs):') && 'bug-tracker' || 'code' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
