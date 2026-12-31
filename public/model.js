@@ -1489,7 +1489,12 @@ function pruneFilters(rules = [], id) {
 }
 const unaryFilters = [...UNARY_FILTERS];
 const activeFilters = activeFilterNodes;
-const queryEvaluator = { cell, display, trashed };
+const queryEvaluator = {
+  cell,
+  display,
+  trashed,
+  mayMatchFormulaText: (db, id, q) => getFormulaGraph(db).mayMatchText(id, q)
+};
 const dirtyEdits = /* @__PURE__ */ new Map();
 function markDirtyFull(dbId) {
   if (dbId) dirtyEdits.set(dbId, "full");

@@ -137,6 +137,22 @@ const orig69 = [
 // Boundary cases with explicit expectations:
 // [id, source, { ok: true, value } | { ok: false }]
 const parityCases = [
+  ['round_below_half', 'round(0.49999999999999994)', { ok: true, value: 0 }],
+  ['round_large_odd', 'round(4503599627370497)', { ok: true, value: 4503599627370497 }],
+  ['round_negative_zero', 'formatNumber(round(-0.1),"number",0)', { ok: true, value: '-0' }],
+  ['round_negative_half', 'formatNumber(round(-0.5),"number",0)', { ok: true, value: '-0' }],
+  ['sign_negative_zero', 'formatNumber(sign(-0),"number",0)', { ok: true, value: '-0' }],
+  ['slice_invalid_end', 'slice("abc",1,"x")', { ok: true, value: '' }],
+  ['slice_list_invalid_end', 'slice([1,2,3],1,"x")', { ok: true, value: [] }],
+  ['slice_no_end', 'slice("abc",1)', { ok: true, value: 'bc' }],
+  ['list_boolean', 'toNumber([true])', { ok: false, error: '需要数字' }],
+  ['list_boolean_nested', 'toNumber([[false]])', { ok: false, error: '需要数字' }],
+  ['list_number_nested', 'toNumber([["12"]])', { ok: true, value: 12 }],
+  ['list_negative_zero', 'formatNumber(toNumber([-0]),"number",0)', { ok: true, value: '0' }],
+  ['slice_replacement', 'slice("🐱",0,1) == "�"', { ok: true, value: false }],
+  ['slice_emoji', 'slice("🐱尾",0,1)', { ok: true, value: '🐱' }],
+  ['slice_negative_emoji', 'slice("头🐱尾",-2,-1)', { ok: true, value: '🐱' }],
+  ['substring_emoji', 'substring("头🐱尾",2,1)', { ok: true, value: '🐱' }],
   ...['300000, "years"', '2147483647, "years"', '1000000000000, "days"',
     '-1000000000000, "weeks"', '1e25, "seconds"'].map((args, i) =>
     ['clip_' + i, 'dateAdd("2026-01-01", ' + args + ')', { ok: false, error: '日期无效' }]),

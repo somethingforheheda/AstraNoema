@@ -508,18 +508,43 @@ var TableIndex = class {
       }
     }
   }
-  prepareSearchPlan(q, lang) {
+  prepareSearchPlan(q, lang, evaluator) {
     const hasCase = q.toUpperCase() !== q;
+    const matches = /* @__PURE__ */ __name((s) => (hasCase ? s.toLowerCase() : s).includes(q), "matches");
+    const rawNumber = /^[0-9e.+\-]+$/.test(q);
     const canMatchNum = /^[0-9a-z.+\-%,\s\p{Sc}]+$/u.test(q);
-    const canMatchDate = /^[0-9a-z:+.,\s/→年月日昨今明天-]+$/.test(q);
+    const numberLabels = canMatchNum && !/\d{5}/.test(q);
+    const matchesNumber = /* @__PURE__ */ __name((value, c) => rawNumber && matches(String(value)) || numberLabels && !!c.format && c.format !== "plain" && matches(numberLabel(value, c.format, lang)), "matchesNumber");
     const canMatchBool = "true".includes(q) || "false".includes(q);
     const canMatchId = canMatchNum || this.idCols.some((ic) => ic.prefixLower ? ic.prefixLower.includes(q) || q.includes("-") : false);
-    const matches = /* @__PURE__ */ __name((s) => (hasCase ? s.toLowerCase() : s).includes(q), "matches");
-    const matchesNumber = /* @__PURE__ */ __name((value, c) => canMatchNum && (matches(String(value)) || !!c.format && c.format !== "plain" && matches(numberLabel(value, c.format, lang))), "matchesNumber");
-    return { q, lang, hasCase, matches, matchesNumber, canMatchNum, canMatchDate, canMatchBool, canMatchId };
+    const computed = this.computedCols.filter((c) => c.type !== "formula" || rawNumber || numberLabels && !!c.format && c.format !== "plain" || evaluator.mayMatchFormulaText?.(this.db, c.id, q) !== false);
+    const dateLabels = !/\d{7}/.test(q) && /^[0-9a-z:+.,\s/→年月日昨今明天-]+$/.test(q);
+    const dates = this.dateCols.map((c) => {
+      let prior, hit = false;
+      return (raw) => {
+        if (!raw) return false;
+        if (typeof raw === "string" && raw === prior) return hit;
+        prior = typeof raw === "string" ? raw : void 0;
+        hit = matches(stringifyValue(raw)) || dateLabels && matches(formattedDate(raw, c.dateFormat, lang));
+        return hit;
+      };
+    });
+    const timestamps = dateLabels ? this.metaDateCols.map((c) => {
+      let prior = NaN, hit = false;
+      return (p) => {
+        const stamp = c.type === "created" ? p.created : p.updated;
+        const minute = Math.floor(stamp / 6e4);
+        if (minute === prior) return hit;
+        prior = minute;
+        const date = new Date(stamp);
+        hit = Number.isFinite(+date) && (matches(dateText(date, true, "short", lang)) || c.dateFormat !== "short" && matches(dateText(date, true, c.dateFormat, lang)));
+        return hit;
+      };
+    }) : [];
+    return { q, hasCase, matches, matchesNumber, canMatchNum, canMatchBool, canMatchId, computed, dates, timestamps };
   }
   rowMatchesSearch(doc, pos, plan, evaluator) {
-    const { q, lang, hasCase, matches } = plan;
+    const { q, hasCase, matches } = plan;
     const p = this.activeRecords[pos];
     if (p.title) {
       if (hasCase ? p.title.toLowerCase().includes(q) : p.title.includes(q)) return true;
@@ -561,20 +586,10 @@ var TableIndex = class {
         if (s && (hasCase ? s.toLowerCase().includes(q) : s.includes(q))) return true;
       }
     }
-    for (const c of this.dateCols) {
-      const raw = props[c.id];
-      if (!raw) continue;
-      if (matches(stringifyValue(raw))) return true;
-      if (plan.canMatchDate && matches(formattedDate(raw, c.dateFormat, lang))) return true;
+    for (let i = 0; i < plan.dates.length; i++) {
+      if (plan.dates[i](props[this.dateCols[i].id])) return true;
     }
-    if (plan.canMatchDate) {
-      for (const c of this.metaDateCols) {
-        const date = new Date(c.type === "created" ? p.created : p.updated);
-        if (!Number.isFinite(+date)) continue;
-        if (matches(dateText(date, true, "short", lang))) return true;
-        if (c.dateFormat !== "short" && matches(dateText(date, true, c.dateFormat, lang))) return true;
-      }
-    }
+    for (const timestamp of plan.timestamps) if (timestamp(p)) return true;
     if (plan.canMatchNum) {
       for (const c of this.numCols) {
         const raw = props[c.id];
@@ -596,7 +611,7 @@ var TableIndex = class {
         if (hasCase ? idStr.toLowerCase().includes(q) : idStr.includes(q)) return true;
       }
     }
-    for (const c of this.computedCols) {
+    for (const c of plan.computed) {
       const val = this.readCellFast(doc, pos, c, evaluator);
       if (typeof val === "number" ? plan.matchesNumber(val, c) : matches(stringifyValue(val))) return true;
     }
@@ -864,7 +879,7 @@ var TableIndex = class {
     const checkCancelled = opts.isCancelled;
     const checkParents = subitems === "parents";
     const checkChildren = subitems === "children";
-    const searchPlan = q ? this.prepareSearchPlan(q, lang) : null;
+    const searchPlan = q ? this.prepareSearchPlan(q, lang, evaluator) : null;
     if (usePrefixCandidates && searchPlan) {
       const prev = this.lastSearchMatches;
       for (let i = 0; i < prev.length; i++) {

@@ -1514,7 +1514,9 @@ export function pruneFilters(rules:FilterRule[]=[],id:string):FilterRule[]{
 }
 export const unaryFilters=[...UNARY_FILTERS]
 export const activeFilters=activeFilterNodes
-const queryEvaluator={cell,display,trashed}
+const queryEvaluator={cell,display,trashed,
+  mayMatchFormulaText:(db:Database,id:string,q:string)=>getFormulaGraph(db).mayMatchText(id,q)
+}
 const dirtyEdits=new Map<string,DirtyCells|'full'>()
 function markDirtyFull(dbId:string){if(dbId)dirtyEdits.set(dbId,'full')}
 function recordDirtyCell(dbId:string,p:Page,colId:string){

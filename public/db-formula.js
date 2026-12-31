@@ -153,6 +153,19 @@ function weekNumber(v) {
   return Math.ceil(((d.getTime() - jan1.getTime()) / 864e5 + 1) / 7);
 }
 __name(weekNumber, "weekNumber");
+function textSlice(text, a, b, substring) {
+  const start = Number(a);
+  const end = b === void 0 ? void 0 : Number(b);
+  if (!/[\uD800-\uDBFF]/.test(text)) {
+    return substring ? text.substring(start, end) : text.slice(start, end);
+  }
+  const chars = [...text];
+  if (!substring) return chars.slice(start, end).join("");
+  const left = Math.max(0, Math.trunc(start) || 0);
+  const right = Math.max(0, Math.trunc(end ?? chars.length) || 0);
+  return chars.slice(Math.min(left, right), Math.max(left, right)).join("");
+}
+__name(textSlice, "textSlice");
 function joinValues(a, sep = ",") {
   const s = scalar(sep);
   const list = asList(a);
@@ -181,12 +194,8 @@ var fns = {
   lower: /* @__PURE__ */ __name((x) => scalar(x).toLowerCase(), "lower"),
   upper: /* @__PURE__ */ __name((x) => scalar(x).toUpperCase(), "upper"),
   trim: /* @__PURE__ */ __name((x) => scalar(x).trim(), "trim"),
-  substring: /* @__PURE__ */ __name((x, a, b) => scalar(x).substring(Number(a), b === void 0 ? void 0 : Number(b)), "substring"),
-  slice: /* @__PURE__ */ __name((x, a, b) => {
-    const start = Number(a);
-    const end = b === void 0 ? void 0 : Number(b);
-    return Array.isArray(x) ? x.slice(start, end) : scalar(x ?? "").slice(start, end);
-  }, "slice"),
+  substring: /* @__PURE__ */ __name((x, a, b) => textSlice(scalar(x), a, b, true), "substring"),
+  slice: /* @__PURE__ */ __name((x, a, b) => Array.isArray(x) ? x.slice(Number(a), b === void 0 ? void 0 : Number(b)) : textSlice(scalar(x), a, b, false), "slice"),
   replace: /* @__PURE__ */ __name((x, a, b) => scalar(x).replace(scalar(a), () => scalar(b)), "replace"),
   replaceAll: /* @__PURE__ */ __name((x, a, b) => {
     const sx = scalar(x);
@@ -379,8 +388,8 @@ var FUNCTION_CATALOG_LIST = [
   { name: "trim", category: "text", signature: "trim(\u6587\u672C)", description: "\u53BB\u9664\u9996\u5C3E\u7A7A\u767D\u5B57\u7B26", example: 'trim(prop("\u5907\u6CE8"))', minArgs: 1, maxArgs: 1, returnType: "string" },
   { name: "split", category: "text", signature: "split(\u6587\u672C, \u5206\u9694\u7B26)", description: "\u6309\u5206\u9694\u7B26\u62C6\u5206\u4E3A\u5217\u8868", example: 'split("a,b,c", ",")', minArgs: 2, maxArgs: 2, returnType: "list" },
   { name: "join", category: "text", signature: "join(\u5217\u8868, [\u5206\u9694\u7B26])", description: "\u7528\u5206\u9694\u7B26\u5C06\u5217\u8868\u62FC\u63A5\u4E3A\u6587\u672C", example: 'join(prop("\u6807\u7B7E"), " / ")', minArgs: 1, maxArgs: 2, returnType: "string" },
-  { name: "slice", category: "text", signature: "slice(\u6587\u672C\u6216\u5217\u8868, \u8D77\u59CB, [\u7ED3\u675F])", description: "\u622A\u53D6\u5B50\u4E32\u6216\u5B50\u5217\u8868", example: 'slice(prop("\u4EFB\u52A1\u540D\u79F0"), 0, 10)', minArgs: 2, maxArgs: 3, returnType: "any" },
-  { name: "substring", category: "text", signature: "substring(\u6587\u672C, \u8D77\u59CB, [\u7ED3\u675F])", description: "\u6309\u7D22\u5F15\u63D0\u53D6\u5B50\u5B57\u7B26\u4E32", example: 'substring("AstraNoema", 0, 5)', minArgs: 2, maxArgs: 3, returnType: "string" },
+  { name: "slice", category: "text", signature: "slice(\u6587\u672C\u6216\u5217\u8868, \u8D77\u59CB, [\u7ED3\u675F])", description: "\u6309 Unicode \u7801\u70B9\u622A\u53D6\u6587\u672C\uFF0C\u6216\u6309\u5143\u7D20\u622A\u53D6\u5217\u8868\u3002\u8D1F\u6570\u4ECE\u672B\u5C3E\u8BA1\u6570", example: 'slice(prop("\u4EFB\u52A1\u540D\u79F0"), 0, 10)', minArgs: 2, maxArgs: 3, returnType: "any" },
+  { name: "substring", category: "text", signature: "substring(\u6587\u672C, \u8D77\u59CB, [\u7ED3\u675F])", description: "\u6309 Unicode \u7801\u70B9\u63D0\u53D6\u5B50\u5B57\u7B26\u4E32\u3002\u8D77\u6B62\u7D22\u5F15\u98A0\u5012\u65F6\u81EA\u52A8\u4EA4\u6362", example: 'substring("AstraNoema", 0, 5)', minArgs: 2, maxArgs: 3, returnType: "string" },
   { name: "repeat", category: "text", signature: "repeat(\u6587\u672C, \u6B21\u6570)", description: "\u91CD\u590D\u6587\u672C\u6307\u5B9A\u6B21\u6570", example: 'repeat("\u2605", 5)', minArgs: 2, maxArgs: 2, returnType: "string" },
   { name: "today", category: "date", signature: "today()", description: "\u8FD4\u56DE\u5F53\u524D\u672C\u5730\u65E5\u671F (YYYY-MM-DD)", example: 'dateBetween(prop("\u622A\u6B62\u65E5\u671F"), today(), "days")', minArgs: 0, maxArgs: 0, returnType: "date", volatile: true },
   { name: "now", category: "date", signature: "now()", description: "\u8FD4\u56DE\u5F53\u524D\u65F6\u95F4\u6233 (ISO)", example: 'formatDate(now(), "YYYY-MM-DD HH:mm")', minArgs: 0, maxArgs: 0, returnType: "date", volatile: true },
@@ -1670,6 +1679,37 @@ var FormulaDependencyGraph = class {
   }
   getColumnPlan(colId) {
     return this.colPlans.get(colId);
+  }
+  // Only direct arithmetic on known numeric properties has a closed set
+  // of possible text results. Unbound references and custom calls must run.
+  mayMatchText(colId, query) {
+    const plan = this.colPlans.get(colId);
+    if (!plan?.bytecode || !plan.depCols.every((c) => c?.type === "number")) return true;
+    const { ops, consts } = plan.bytecode;
+    if (consts.some((value) => typeof value !== "number")) return true;
+    let lastOp;
+    for (let i = 0; i < ops.length; i++) {
+      lastOp = ops[i];
+      switch (lastOp) {
+        case OP_CONST:
+        case OP_PROP:
+          i++;
+          break;
+        case OP_ADD:
+        case OP_SUB:
+        case OP_MUL:
+        case OP_DIV:
+        case OP_MOD:
+        case OP_POW:
+        case OP_POS:
+        case OP_NEG:
+          break;
+        default:
+          return true;
+      }
+    }
+    if (lastOp === OP_PROP || lastOp === OP_ADD) return true;
+    return ["\u26A0 \u8BA1\u7B97\u7ED3\u679C\u65E0\u6548", "\u26A0 \u9700\u8981\u6570\u5B57", "\u26A0 \u7ED3\u679C\u8FC7\u957F"].some((message) => message.includes(query));
   }
   isSchemaUnchanged(cols) {
     const n = cols.length;

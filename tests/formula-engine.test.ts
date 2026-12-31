@@ -272,6 +272,20 @@ test('unified formula edge-case semantics (Unicode codepoints, strict dates, hex
   assert.deepEqual(evalBoth('replaceAll("","","x")'), { ok: true, value: 'x' })
   assert.deepEqual(evalBoth('replaceAll("ab","","-")'), { ok: true, value: '-a-b-' })
 
+  for (const [expr, value] of [
+    ['slice("头🐱尾", 1, 2)', '🐱'],
+    ['slice("头🐱尾", -1)', '尾'],
+    ['substring("🐱尾", 2, 0)', '🐱尾'],
+    ['substring("🐱尾", -2, 1.7)', '🐱'],
+    ['slice("abc", 1, "x")', ''],
+    ['slice([1, 2], 1, "x")', []],
+    ['round(0.49999999999999994)', 0],
+    ['round(4503599627370497)', 4503599627370497],
+    ['round(-0.1)', -0],
+    ['sign(-0)', -0],
+  ] as const) assert.deepEqual(evalBoth(expr), {ok: true, value}, expr)
+  assert.deepEqual(evalBoth('toNumber([true])'), {ok: false, error: '需要数字'})
+
   // BOM whitespace trimming
   assert.deepEqual(evalBoth('trim("\uFEFFabc\uFEFF")'), { ok: true, value: 'abc' })
 

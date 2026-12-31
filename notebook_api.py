@@ -280,13 +280,24 @@ def escape(text):
     return html.escape(text, quote=True).replace('\r\n','\n').replace('\n','<br>')
 
 
+def _code_span(value):
+    size = max((len(run) for run in re.findall(r'`+', value)), default=0) + 1
+    fence = '`' * size
+    padded = value.startswith('`') or value.endswith('`') or (
+        value.startswith(' ') and value.endswith(' ') and value.strip()
+    )
+    pad = ' ' if padded else ''
+    return fence + pad + value + pad + fence
+
+
 class TextExtractor(HTMLParser):
     def __init__(self, markdown=False):
         super().__init__(convert_charrefs=True)
         self.parts = []
         self.markdown = markdown
         self.urls = []
-        self.markers = {'strong':'**','b':'**','i':'*','em':'*','s':'~~','del':'~~','strike':'~~','code':'`'}
+        self.code_start = None
+        self.markers = {'strong':'**','b':'**','i':'*','em':'*','s':'~~','del':'~~','strike':'~~'}
 
     def handle_data(self, data):
         self.parts.append(data)
@@ -295,7 +306,9 @@ class TextExtractor(HTMLParser):
         if tag=='br':
             self.parts.append('\n')
         elif self.markdown:
-            if tag=='a':
+            if tag == 'code':
+                self.code_start = len(self.parts)
+            elif tag=='a':
                 self.urls.append(dict(attrs).get('href',''))
                 self.parts.append('[')
             elif tag in self.markers:
@@ -303,7 +316,11 @@ class TextExtractor(HTMLParser):
 
     def handle_endtag(self, tag):
         if self.markdown:
-            if tag=='a' and self.urls:
+            if tag == 'code' and self.code_start is not None:
+                value = ''.join(self.parts[self.code_start:])
+                self.parts[self.code_start:] = [_code_span(value)]
+                self.code_start = None
+            elif tag=='a' and self.urls:
                 self.parts.append(']('+self.urls.pop()+')')
             elif tag in self.markers:
                 self.parts.append(self.markers[tag])
@@ -318,23 +335,71 @@ def text_of(value, markdown=False):
     return ''.join(parser.parts)
 
 
+def _protect_code(text):
+    # Pair equal-width backtick runs before interpreting other markup.
+    text = text.replace('\0', '�')
+    runs = list(re.finditer(r'`+', text))
+    next_run = {}
+    close = {}
+    for i in reversed(range(len(runs))):
+        size = len(runs[i][0])
+        if size in next_run:
+            close[i] = next_run[size]
+        next_run[size] = i
+    parts, codes = [], []
+    start = 0
+    for i, run in enumerate(runs):
+        if run.start() < start or i not in close:
+            continue
+        end = runs[close[i]]
+        value = text[run.end():end.start()]
+        if value.startswith(' ') and value.endswith(' ') and value.strip():
+            value = value[1:-1]
+        parts.extend([text[start:run.start()], '\0'])
+        codes.append('<code>' + escape(value) + '</code>')
+        start = end.end()
+    return ''.join(parts) + text[start:], iter(codes)
+
+
 def inline(text):
-    # Match only on the original text. No raw HTML or scripts from Markdown.
-    markers = re.compile(r'`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|\[([^\]\n]+)\]\((https?://[^\s)<>]+)\)')
+    # Keep the proposal preview aligned with the Rust Markdown converter.
+    text, codes = _protect_code(text)
+    markers = re.compile(r'\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*|\[([^\]]+)\]\((https?://[^\s)<>\x00]+)\)')
     result = []
-    end=0
+    end = 0
     for match in markers.finditer(text):
         result.append(escape(text[end:match.start()]))
-        if match[5]:
-            result.append('<a href="'+escape(match[6])+'" target="_blank" rel="noopener noreferrer">'+escape(match[5])+'</a>')
+        if match[4]:
+            result.append('<a href="'+escape(match[5])+'" target="_blank" rel="noopener noreferrer">'+escape(match[4])+'</a>')
         else:
-            for i,tag in enumerate(('code','strong','s','em'),1):
+            for i, tag in enumerate(('strong', 's', 'em'), 1):
                 if match[i] is not None:
                     result.append('<'+tag+'>'+escape(match[i])+'</'+tag+'>')
                     break
-        end=match.end()
+        end = match.end()
     result.append(escape(text[end:]))
-    return ''.join(result)
+    return re.sub('\0', lambda _: next(codes), ''.join(result))
+
+
+def _table_cells(line):
+    row = line.strip().removeprefix('|')
+    cells, parts = [], []
+    pos = 0
+    for token in re.finditer(r'\\(?:[\\|]|<br\s*/?>)|<br\s*/?>|\|', row, re.I):
+        parts.append(row[pos:token.start()])
+        if token[0] == '|':
+            cells.append(inline(''.join(parts).strip(' \t')))
+            parts.clear()
+        else:
+            parts.append(token[0][1:] if token[0].startswith('\\') else '\n')
+        pos = token.end()
+    if pos < len(row) or parts or not cells:
+        cells.append(inline((''.join(parts) + row[pos:]).strip(' \t')))
+    return cells
+
+
+def _table_markdown(value):
+    return re.sub(r'[\\|]|<br\s*/?>', r'\\\g<0>', text_of(value, True), flags=re.I).replace('\n', '<br>')
 
 
 def make_block(kind='text', content='', **fields):
@@ -433,7 +498,7 @@ def markdown_blocks(markdown):
             while i < len(lines) and lines[i].lstrip().startswith('|'):
                 rows.append(lines[i])
                 i += 1
-            cells = [[inline(c.strip()) for c in x.strip().strip('|').split('|')] for x in rows]
+            cells = [_table_cells(x) for x in rows]
             size = max(map(len, cells))
             for vals in cells:
                 vals.extend([''] * (size - len(vals)))
@@ -584,7 +649,7 @@ def block_md(doc,b):
         fence=char*max(3,count+1)
         return fence+language+'\n'+body+'\n'+fence
     if kind=='table':
-        data=['| '+' | '.join(text_of(x,True).replace('|','\\|').replace('\n','<br>') for x in cells)+' |' for cells in b['cells']]
+        data=['| '+' | '.join(_table_markdown(x) for x in cells)+' |' for cells in b['cells']]
         data.insert(1,'| '+' | '.join(['---']*len(b['cells'][0]))+' |')
         return '\n'.join(data)
     if kind in ('page','link'):
@@ -1188,6 +1253,9 @@ def configure_view(doc,a,create,link=False):
         v['subitems']=a['subitems']
     if 'wrap_all' in a:
         v.update(wrapAll=a['wrap_all'],wrap={})
+    previous_group = v.get('group')
+    if not previous_group or previous_group == v.get('subGroup'):
+        v.pop('subGroup', None)
     if 'group_by' in a:
         prop=a['group_by']
         if prop:
@@ -1202,6 +1270,10 @@ def configure_view(doc,a,create,link=False):
             group=db['columns'][0]
         if group:
             v['group']=group['id']
+    if not v.get('group') or v.get('group') == v.get('subGroup'):
+        v.pop('subGroup', None)
+    if previous_group != v.get('group'):
+        v.pop('collapsed', None)
     if 'date_column' in a:
         col=get_col(db,a['date_column'])
         require(col['type']=='date','Expected a date property')

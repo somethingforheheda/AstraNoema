@@ -11,23 +11,73 @@ pub fn id() -> String {
 pub fn escape(s: &str) -> String {
     quoted(s).replace("\r\n", "\n").replace('\n', "<br>")
 }
+// Protect code before parsing emphasis, including emphasis spanning a code
+// token. Pair only runs of equal width, as in web/markdown-inline.ts.
 fn inline(s: &str) -> String {
+    if !s.contains('`') {
+        return inline_marks(s);
+    }
+    static TICKS: LazyLock<Regex> = LazyLock::new(|| Regex::new("`+").unwrap());
+    let runs: Vec<_> = TICKS.find_iter(s).collect();
+    let mut next = HashMap::new();
+    let mut close = vec![None; runs.len()];
+    for (i, run) in runs.iter().enumerate().rev() {
+        close[i] = next.insert(run.len(), i);
+    }
+    let mut values = Vec::new();
+    let mut plain = String::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < runs.len() {
+        let Some(j) = close[i] else {
+            i += 1;
+            continue;
+        };
+        let mut value = &s[runs[i].end()..runs[j].start()];
+        if value.starts_with(' ') && value.ends_with(' ') && !value.trim().is_empty() {
+            value = &value[1..value.len() - 1];
+        }
+        plain.push_str(&s[start..runs[i].start()].replace('\0', "�"));
+        plain.push('\0');
+        values.push(value);
+        start = runs[j].end();
+        i = j + 1;
+    }
+    plain.push_str(&s[start..].replace('\0', "�"));
+    let marked = inline_marks(&plain);
+    let mut parts = marked.split('\0');
+    let mut result = parts.next().unwrap_or_default().to_owned();
+    for (code, tail) in values.into_iter().zip(parts) {
+        result.push_str("<code>");
+        result.push_str(&escape(code));
+        result.push_str("</code>");
+        result.push_str(tail);
+    }
+    result
+}
+
+fn inline_marks(s: &str) -> String {
+    // Newlines here are <br> inside a table cell. Paragraphs are parsed
+    // one physical line at a time.
     static MARKS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|\[([^\]\n]+)\]\((https?://[^\s)<>]+)\)").unwrap()
+        Regex::new(
+            r"\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*|\[([^\]]+)\]\((https?://[^\s)<>\x00]+)\)",
+        )
+        .unwrap()
     });
     let mut result = String::new();
     let mut end = 0;
     for m in MARKS.captures_iter(s) {
         let span = m.get(0).unwrap();
         result += &escape(&s[end..span.start()]);
-        if m.get(5).is_some() {
+        if m.get(4).is_some() {
             result += &format!(
                 r#"<a href="{}" target="_blank" rel="noopener noreferrer">{}</a>"#,
-                escape(&m[6]),
-                escape(&m[5])
+                escape(&m[5]),
+                escape(&m[4])
             );
         } else {
-            for (i, tag) in ["code", "strong", "s", "em"].iter().enumerate() {
+            for (i, tag) in ["strong", "s", "em"].iter().enumerate() {
                 if let Some(v) = m.get(i + 1) {
                     result += &format!("<{tag}>{}</{tag}>", escape(v.as_str()));
                     break;
@@ -280,26 +330,52 @@ fn marker(tag: &[u8]) -> &'static str {
         b"b" | b"strong" => "**",
         b"i" | b"em" => "*",
         b"s" | b"del" | b"strike" => "~~",
-        b"code" => "`",
         _ => "",
     }
 }
+fn code_span(text: &str) -> String {
+    let max_run = text
+        .as_bytes()
+        .split(|&b| b != b'`')
+        .map(<[u8]>::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(max_run + 1);
+    let pad = if text.starts_with('`')
+        || text.ends_with('`')
+        || text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty()
+    {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
 fn text_md(s: &str) -> String {
     if !s.contains(['&', '<']) {
         return s.to_owned();
     }
     let mut out = String::new();
     let mut urls = vec![];
+    let mut code_start = None;
     for t in refs::tokens(s) {
         match t {
             Token::StartTag(t) => match t.name.as_slice() {
                 b"br" => out.push('\n'),
+                b"code" if !t.self_closing => code_start = Some(out.len()),
                 b"a" => {
                     urls.push(refs::attr(&t, "href").to_owned());
                     out.push('[');
                 }
                 name => out += marker(name),
             },
+            Token::EndTag(t) if t.name.as_slice() == b"code" => {
+                if let Some(start) = code_start.take() {
+                    let text = out.split_off(start);
+                    out += &code_span(&text);
+                }
+            }
             Token::EndTag(t) if t.name.as_slice() == b"a" => {
                 if let Some(url) = urls.pop() {
                     out += &format!("]({url})");

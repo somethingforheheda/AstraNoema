@@ -18,6 +18,7 @@ type Evaluator<D extends Engine.WorkspaceDoc> = {
   display: (doc: D, row: Row<D>, column: Column<D>) => string
   trashed?: (doc: D, row: Row<D> | undefined) => boolean
   canViewRecord?: (recordId: string) => boolean
+  mayMatchFormulaText?: (db: Schema<D>, colId: string, query: string) => boolean
 }
 export function queryDatabase<D extends Engine.WorkspaceDoc>(
   doc: D, db: Schema<NoInfer<D>>, view: Engine.DatabaseView | View,

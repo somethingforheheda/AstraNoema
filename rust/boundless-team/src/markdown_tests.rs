@@ -181,3 +181,27 @@ fn unsafe_urls_and_standalone_images_preserve_security_bounds() {
     );
     assert!(got.iter().all(|b| !b["html"].s().contains("<img")));
 }
+
+#[test]
+fn multiline_table_marks_and_variable_code_fences_round_trip() {
+    let cells = json!([
+        ["格式", "代码"],
+        ["<strong>第一行<br>第二行</strong>", "<code>a`b</code>"],
+        ["<s>a<br>b</s> <em>c<br>d</em>", "<code>`边界`</code>"],
+        [
+            "<strong>含<code>**x** | `</code>值</strong>",
+            "<code> a``b </code>"
+        ],
+        ["<code>一<br>二</code>", "<code>&lt;br&gt; | \\</code>"]
+    ]);
+    let markdown = block_md(&json!({}), &json!({"type":"table","cells":cells}));
+    assert!(markdown.contains("``a`b``"));
+    assert!(markdown.contains("`` `边界` ``"));
+    assert_eq!(blocks(&markdown).unwrap()[0]["cells"], cells);
+    assert_eq!(inline("``unclosed `one`"), "``unclosed <code>one</code>");
+    assert_eq!(inline("`   `"), "<code>   </code>");
+    assert_eq!(
+        inline("``<x> & ` **z**``"),
+        "<code>&lt;x&gt; &amp; ` **z**</code>"
+    );
+}

@@ -168,30 +168,33 @@ impl Value {
         }
     }
 
-    /// Exact `toNum(x)` matching JS `Number(x)` + `Number.isFinite`
-    pub fn to_num(&self) -> FResult<f64> {
-        let n = match self {
-            Value::Null => 0.0,
-            Value::Bool(b) => if *b { 1.0 } else { 0.0 },
-            Value::Number(n) => *n,
-            Value::Str(s) => parse_js_number_str(s).ok_or_else(|| FormulaError::runtime("需要数字"))?,
-            Value::List(items) => {
-                if items.is_empty() {
-                    0.0
-                } else if items.len() == 1 {
-                    items[0].to_num()?
-                } else {
-                    return Err(FormulaError::runtime("需要数字"));
-                }
-            }
-            Value::DateRange { .. } | Value::PageRef { .. } => {
-                return Err(FormulaError::runtime("需要数字"));
-            }
-        };
-        if !n.is_finite() {
-            return Err(FormulaError::runtime("需要数字"));
+    // Array-to-number coercion goes through Array.toString(). A multi-item
+    // array always contains a comma, and [true] becomes "true", not 1.
+    fn list_number(items: &[Value]) -> Option<f64> {
+        match items {
+            [] | [Value::Null] => Some(0.0),
+            [Value::Number(n)] => Some(if *n == 0.0 { 0.0 } else { *n }),
+            [Value::Str(s)] => parse_js_number_str(s),
+            [Value::List(nested)] => Self::list_number(nested),
+            _ => None,
         }
-        Ok(n)
+    }
+
+    pub(crate) fn js_number(&self) -> Option<f64> {
+        match self {
+            Value::Null => Some(0.0),
+            Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+            Value::Number(n) => Some(*n),
+            Value::Str(s) => parse_js_number_str(s),
+            Value::List(items) => Self::list_number(items),
+            Value::DateRange { .. } | Value::PageRef { .. } => None,
+        }
+    }
+
+    pub fn to_num(&self) -> FResult<f64> {
+        self.js_number()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| FormulaError::runtime("需要数字"))
     }
 
     pub fn as_list(&self) -> Vec<Value> {
@@ -265,15 +268,7 @@ impl CompareKey {
             CompareKey::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
             CompareKey::Num(n) => if n.is_nan() { None } else { Some(*n) },
             CompareKey::Str(s) => parse_js_number_str(s).filter(|x| !x.is_nan()),
-            CompareKey::List(items) => {
-                if items.is_empty() {
-                    Some(0.0)
-                } else if items.len() == 1 {
-                    items[0].to_num().ok()
-                } else {
-                    None
-                }
-            }
+            CompareKey::List(items) => Value::list_number(items).filter(|n| !n.is_nan()),
         }
     }
 }
@@ -446,5 +441,15 @@ pub fn format_js_number(n: f64) -> String {
 /// JS `Math.round(x)` rounds half toward +Infinity (NOT away from zero like Rust's `f64::round`!)
 #[inline]
 pub fn js_round(x: f64) -> f64 {
-    (x + 0.5).floor()
+    // Adding 0.5 first can itself round up, even for an exact large
+    // integer. Truncation also preserves the sign of results in [-0.5, 0).
+    let whole = x.trunc();
+    let fraction = x - whole;
+    if fraction >= 0.5 {
+        whole + 1.0
+    } else if fraction < -0.5 {
+        whole - 1.0
+    } else {
+        whole
+    }
 }

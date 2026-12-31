@@ -258,6 +258,21 @@ function weekNumber(v: unknown): number {
   return Math.ceil(((d.getTime() - jan1.getTime()) / 86400000 + 1) / 7)
 }
 
+// Match length() and split(text, ""): indices count Unicode code points.
+// Keep native slicing for strings whose UTF-16 offsets already match.
+function textSlice(text: string, a: unknown, b: unknown, substring: boolean): string {
+  const start = Number(a)
+  const end = b === undefined ? undefined : Number(b)
+  if (!/[\uD800-\uDBFF]/.test(text)) {
+    return substring ? text.substring(start, end) : text.slice(start, end)
+  }
+  const chars = [...text]
+  if (!substring) return chars.slice(start, end).join('')
+  const left = Math.max(0, Math.trunc(start) || 0)
+  const right = Math.max(0, Math.trunc(end ?? chars.length) || 0)
+  return chars.slice(Math.min(left, right), Math.max(left, right)).join('')
+}
+
 function joinValues(a: unknown, sep: unknown = ','): string {
   const s = scalar(sep)
   const list = asList(a)
@@ -291,12 +306,10 @@ const fns: Record<string, (...args: unknown[]) => unknown> = {
   lower: (x) => scalar(x).toLowerCase(),
   upper: (x) => scalar(x).toUpperCase(),
   trim: (x) => scalar(x).trim(),
-  substring: (x, a, b) => scalar(x).substring(Number(a), b === undefined ? undefined : Number(b)),
-  slice: (x, a, b) => {
-    const start = Number(a)
-    const end = b === undefined ? undefined : Number(b)
-    return Array.isArray(x) ? x.slice(start, end) : scalar(x ?? '').slice(start, end)
-  },
+  substring: (x, a, b) => textSlice(scalar(x), a, b, true),
+  slice: (x, a, b) => Array.isArray(x)
+    ? x.slice(Number(a), b === undefined ? undefined : Number(b))
+    : textSlice(scalar(x), a, b, false),
   replace: (x, a, b) => scalar(x).replace(scalar(a), () => scalar(b)),
   replaceAll: (x, a, b) => {
     const sx = scalar(x)
@@ -500,8 +513,8 @@ const FUNCTION_CATALOG_LIST: FunctionMeta[] = [
   { name: 'trim', category: 'text', signature: 'trim(文本)', description: '去除首尾空白字符', example: 'trim(prop("备注"))', minArgs: 1, maxArgs: 1, returnType: 'string' },
   { name: 'split', category: 'text', signature: 'split(文本, 分隔符)', description: '按分隔符拆分为列表', example: 'split("a,b,c", ",")', minArgs: 2, maxArgs: 2, returnType: 'list' },
   { name: 'join', category: 'text', signature: 'join(列表, [分隔符])', description: '用分隔符将列表拼接为文本', example: 'join(prop("标签"), " / ")', minArgs: 1, maxArgs: 2, returnType: 'string' },
-  { name: 'slice', category: 'text', signature: 'slice(文本或列表, 起始, [结束])', description: '截取子串或子列表', example: 'slice(prop("任务名称"), 0, 10)', minArgs: 2, maxArgs: 3, returnType: 'any' },
-  { name: 'substring', category: 'text', signature: 'substring(文本, 起始, [结束])', description: '按索引提取子字符串', example: 'substring("AstraNoema", 0, 5)', minArgs: 2, maxArgs: 3, returnType: 'string' },
+  { name: 'slice', category: 'text', signature: 'slice(文本或列表, 起始, [结束])', description: '按 Unicode 码点截取文本，或按元素截取列表。负数从末尾计数', example: 'slice(prop("任务名称"), 0, 10)', minArgs: 2, maxArgs: 3, returnType: 'any' },
+  { name: 'substring', category: 'text', signature: 'substring(文本, 起始, [结束])', description: '按 Unicode 码点提取子字符串。起止索引颠倒时自动交换', example: 'substring("AstraNoema", 0, 5)', minArgs: 2, maxArgs: 3, returnType: 'string' },
   { name: 'repeat', category: 'text', signature: 'repeat(文本, 次数)', description: '重复文本指定次数', example: 'repeat("★", 5)', minArgs: 2, maxArgs: 2, returnType: 'string' },
   { name: 'today', category: 'date', signature: 'today()', description: '返回当前本地日期 (YYYY-MM-DD)', example: 'dateBetween(prop("截止日期"), today(), "days")', minArgs: 0, maxArgs: 0, returnType: 'date', volatile: true },
   { name: 'now', category: 'date', signature: 'now()', description: '返回当前时间戳 (ISO)', example: 'formatDate(now(), "YYYY-MM-DD HH:mm")', minArgs: 0, maxArgs: 0, returnType: 'date', volatile: true },
@@ -1850,6 +1863,33 @@ export class FormulaDependencyGraph {
 
   getColumnPlan(colId: string): ColumnExecPlan | undefined {
     return this.colPlans.get(colId)
+  }
+
+  // Only direct arithmetic on known numeric properties has a closed set
+  // of possible text results. Unbound references and custom calls must run.
+  mayMatchText(colId: string, query: string): boolean {
+    const plan = this.colPlans.get(colId)
+    if (!plan?.bytecode || !plan.depCols.every(c => c?.type === 'number')) return true
+    const { ops, consts } = plan.bytecode
+    if (consts.some(value => typeof value !== 'number')) return true
+    let lastOp: number | undefined
+    for (let i = 0; i < ops.length; i++) {
+      lastOp = ops[i]
+      switch (lastOp) {
+        case OP_CONST: case OP_PROP:
+          i++ // operand index
+          break
+        case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD: case OP_POW:
+        case OP_POS: case OP_NEG:
+          break
+        default:
+          return true
+      }
+    }
+    // A number column can still contain imported text. Reading it directly
+    // or concatenating it with + may yield an arbitrary string.
+    if (lastOp === OP_PROP || lastOp === OP_ADD) return true
+    return ['⚠ 计算结果无效', '⚠ 需要数字', '⚠ 结果过长'].some(message => message.includes(query))
   }
 
   private isSchemaUnchanged(cols: GraphColumn[]): boolean {

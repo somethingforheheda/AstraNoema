@@ -140,6 +140,22 @@ fn arg_or_null(args: &[Value], i: usize) -> &Value {
     args.get(i).unwrap_or(&NULL)
 }
 
+// Omitted end defaults to length. An explicitly invalid index coerces to
+// zero. Only slice counts negative offsets from the end.
+fn slice_bounds(args: &[Value], len: usize, substring: bool) -> (usize, usize) {
+    let index = |value: &Value| {
+        let n = value.js_number().unwrap_or(0.0) as isize;
+        if n < 0 && !substring {
+            len.saturating_sub(n.unsigned_abs())
+        } else {
+            (n.max(0) as usize).min(len)
+        }
+    };
+    let a = args.get(1).map_or(0, index);
+    let b = args.get(2).map_or(len, index);
+    if substring && a > b { (b, a) } else { (a, a.max(b)) }
+}
+
 fn flatten_one(args: &[Value]) -> Vec<&Value> {
     let mut out = Vec::with_capacity(args.len());
     for a in args {
@@ -274,68 +290,18 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
                 .trim_matches(crate::value::is_js_whitespace)
                 .to_string(),
         )),
-        "substring" => {
-            let s = arg_or_null(args, 0).scalar();
-            let u16s: Vec<u16> = s.encode_utf16().collect();
-            let len = u16s.len();
-            let a = arg_or_null(args, 1).to_num().unwrap_or(0.0).max(0.0) as usize;
-            let b = if args.len() > 2 {
-                arg_or_null(args, 2).to_num().unwrap_or(0.0).max(0.0) as usize
-            } else {
-                len
-            };
-            let lo = a.min(b).min(len);
-            let hi = a.max(b).min(len);
-            Ok(Value::Str(String::from_utf16_lossy(&u16s[lo..hi])))
+        "substring" | "slice" => {
+            let value = arg_or_null(args, 0);
+            if let Value::List(items) = value {
+                if name == "slice" {
+                    let (a, b) = slice_bounds(args, items.len(), false);
+                    return Ok(Value::List(Arc::from(&items[a..b])));
+                }
+            }
+            let s = value.scalar();
+            let (a, b) = slice_bounds(args, s.chars().count(), name == "substring");
+            Ok(Value::Str(s.chars().skip(a).take(b - a).collect()))
         }
-        "slice" => match arg_or_null(args, 0) {
-            Value::List(items) => {
-                let len = items.len() as isize;
-                let norm = |raw: f64| -> usize {
-                    let i = raw.trunc() as isize;
-                    if i < 0 {
-                        (len + i).max(0) as usize
-                    } else {
-                        i.min(len) as usize
-                    }
-                };
-                let start = norm(arg_or_null(args, 1).to_num().unwrap_or(0.0));
-                let end = if args.len() > 2 {
-                    norm(arg_or_null(args, 2).to_num().unwrap_or(len as f64))
-                } else {
-                    items.len()
-                };
-                if start >= end {
-                    Ok(Value::List(Arc::from([])))
-                } else {
-                    Ok(Value::List(Arc::from(&items[start..end])))
-                }
-            }
-            other => {
-                let s = other.scalar();
-                let u16s: Vec<u16> = s.encode_utf16().collect();
-                let len = u16s.len() as isize;
-                let norm = |raw: f64| -> usize {
-                    let i = raw.trunc() as isize;
-                    if i < 0 {
-                        (len + i).max(0) as usize
-                    } else {
-                        i.min(len) as usize
-                    }
-                };
-                let start = norm(arg_or_null(args, 1).to_num().unwrap_or(0.0));
-                let end = if args.len() > 2 {
-                    norm(arg_or_null(args, 2).to_num().unwrap_or(len as f64))
-                } else {
-                    u16s.len()
-                };
-                if start >= end {
-                    Ok(Value::Str(String::new()))
-                } else {
-                    Ok(Value::Str(String::from_utf16_lossy(&u16s[start..end])))
-                }
-            }
-        },
         "replace" => {
             let s = arg_or_null(args, 0).scalar();
             let from = arg_or_null(args, 1).scalar();
@@ -496,8 +462,7 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
         }
         "sign" => {
             let x = arg_or_null(args, 0).to_num()?;
-            let r = if x == 0.0 { 0.0 } else if x > 0.0 { 1.0 } else { -1.0 };
-            Ok(Value::Number(r))
+            Ok(Value::Number(if x == 0.0 { x } else { x.signum() }))
         }
         "cbrt" => Ok(Value::Number(arg_or_null(args, 0).to_num()?.cbrt())),
         "pi" => Ok(Value::Number(std::f64::consts::PI)),

@@ -109,6 +109,7 @@ export interface CellEvaluator {
   display(doc: WorkspaceDoc, p: DatabaseRecord, c: DatabaseColumn): string
   trashed?(doc: WorkspaceDoc, p: DatabaseRecord | undefined): boolean
   canViewRecord?(recordId: string): boolean
+  mayMatchFormulaText?(db: DatabaseSchema, colId: string, query: string): boolean
 }
 
 export interface QueryOptions {
@@ -729,20 +730,54 @@ export class TableIndex {
     }
   }
 
-  private prepareSearchPlan(q: string, lang: string) {
+  private prepareSearchPlan(q: string, lang: string, evaluator: CellEvaluator) {
     const hasCase = q.toUpperCase() !== q
-    // Currency labels may include letters (e.g. US$ and CN¥).
+    const matches = (s: string) => (hasCase ? s.toLowerCase() : s).includes(q)
+    const rawNumber = /^[0-9e.+\-]+$/.test(q)
+    // Both supported locales group every three integer digits and print
+    // at most four fraction digits. Longer runs can still occur in raw data.
     const canMatchNum = /^[0-9a-z.+\-%,\s\p{Sc}]+$/u.test(q)
-    const canMatchDate = /^[0-9a-z:+.,\s/→年月日昨今明天-]+$/.test(q)
+    const numberLabels = canMatchNum && !/\d{5}/.test(q)
+    const matchesNumber = (value: number, c: DatabaseColumn) =>
+      (rawNumber && matches(String(value))) ||
+      (numberLabels && !!c.format && c.format !== 'plain' && matches(numberLabel(value, c.format, lang)))
     const canMatchBool = 'true'.includes(q) || 'false'.includes(q)
     const canMatchId =
       canMatchNum ||
       this.idCols.some((ic) => (ic.prefixLower ? ic.prefixLower.includes(q) || q.includes('-') : false))
-    const matches = (s: string) => (hasCase ? s.toLowerCase() : s).includes(q)
-    const matchesNumber = (value: number, c: DatabaseColumn) =>
-      canMatchNum && (matches(String(value)) ||
-        (!!c.format && c.format !== 'plain' && matches(numberLabel(value, c.format, lang))))
-    return { q, lang, hasCase, matches, matchesNumber, canMatchNum, canMatchDate, canMatchBool, canMatchId }
+    const computed = this.computedCols.filter(c =>
+      c.type !== 'formula' || rawNumber || (numberLabels && !!c.format && c.format !== 'plain') ||
+      evaluator.mayMatchFormulaText?.(this.db, c.id, q) !== false)
+
+    // A calendar year has at most six digits. Raw date properties are still
+    // checked below, including imported timestamps with sub-second precision.
+    const dateLabels = !/\d{7}/.test(q) && /^[0-9a-z:+.,\s/→年月日昨今明天-]+$/.test(q)
+    // Keep only the last match per column for this search. Consecutive rows
+    // often share a deadline or creation minute. No cross-query invalidation.
+    const dates = this.dateCols.map(c => {
+      let prior: string | undefined, hit = false
+      return (raw: unknown) => {
+        if (!raw) return false
+        if (typeof raw === 'string' && raw === prior) return hit
+        prior = typeof raw === 'string' ? raw : undefined
+        hit = matches(stringifyValue(raw)) || (dateLabels && matches(formattedDate(raw, c.dateFormat, lang)))
+        return hit
+      }
+    })
+    const timestamps = dateLabels ? this.metaDateCols.map(c => {
+      let prior = NaN, hit = false
+      return (p: DatabaseRecord) => {
+        const stamp = c.type === 'created' ? p.created : p.updated
+        const minute = Math.floor(stamp / 60000)
+        if (minute === prior) return hit
+        prior = minute
+        const date = new Date(stamp)
+        hit = Number.isFinite(+date) && (matches(dateText(date, true, 'short', lang)) ||
+          (c.dateFormat !== 'short' && matches(dateText(date, true, c.dateFormat, lang))))
+        return hit
+      }
+    }) : []
+    return { q, hasCase, matches, matchesNumber, canMatchNum, canMatchBool, canMatchId, computed, dates, timestamps }
   }
 
   private rowMatchesSearch(
@@ -751,7 +786,7 @@ export class TableIndex {
     plan: ReturnType<TableIndex['prepareSearchPlan']>,
     evaluator: CellEvaluator,
   ): boolean {
-    const { q, lang, hasCase, matches } = plan
+    const { q, hasCase, matches } = plan
     const p = this.activeRecords[pos]
     // 1. Fast title check (hits >80% of user searches without touching other columns)
     if (p.title) {
@@ -799,22 +834,10 @@ export class TableIndex {
       }
     }
 
-    // Date properties keep their raw spelling. Metadata matches the local
-    // calendar day and label, never the UTC transport date.
-    for (const c of this.dateCols) {
-      const raw = props[c.id]
-      if (!raw) continue
-      if (matches(stringifyValue(raw))) return true
-      if (plan.canMatchDate && matches(formattedDate(raw, c.dateFormat, lang))) return true
+    for (let i = 0; i < plan.dates.length; i++) {
+      if (plan.dates[i](props[this.dateCols[i].id])) return true
     }
-    if (plan.canMatchDate) {
-      for (const c of this.metaDateCols) {
-        const date = new Date(c.type === 'created' ? p.created : p.updated)
-        if (!Number.isFinite(+date)) continue
-        if (matches(dateText(date, true, 'short', lang))) return true
-        if (c.dateFormat !== 'short' && matches(dateText(date, true, c.dateFormat, lang))) return true
-      }
-    }
+    for (const timestamp of plan.timestamps) if (timestamp(p)) return true
 
     if (plan.canMatchNum) {
       for (const c of this.numCols) {
@@ -839,7 +862,7 @@ export class TableIndex {
     }
 
     // Even pure arithmetic can produce a searchable error message.
-    for (const c of this.computedCols) {
+    for (const c of plan.computed) {
       const val = this.readCellFast(doc, pos, c, evaluator)
       if (typeof val === 'number' ? plan.matchesNumber(val, c) : matches(stringifyValue(val))) return true
     }
@@ -1154,7 +1177,7 @@ export class TableIndex {
     const checkParents = subitems === 'parents'
     const checkChildren = subitems === 'children'
 
-    const searchPlan = q ? this.prepareSearchPlan(q, lang) : null
+    const searchPlan = q ? this.prepareSearchPlan(q, lang, evaluator) : null
     if (usePrefixCandidates && searchPlan) {
       const prev = this.lastSearchMatches!
       for (let i = 0; i < prev.length; i++) {

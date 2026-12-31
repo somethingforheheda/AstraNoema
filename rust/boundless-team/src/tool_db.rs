@@ -601,6 +601,11 @@ pub fn view(doc: &mut J, a: &J, name: &str) -> Result<J> {
         v["wrapAll"] = wrap.clone();
         v["wrap"] = json!({});
     }
+    // Do not revive an orphaned or duplicate subgroup from an older view.
+    let previous_group = v["group"].clone();
+    if !previous_group.yes() || previous_group == v["subGroup"] {
+        v.drop_key("subGroup");
+    }
     if let Some(k) = a.get("group_by") {
         if k.yes() {
             let c = col(d, k.s())?;
@@ -629,6 +634,12 @@ pub fn view(doc: &mut J, a: &J, name: &str) -> Result<J> {
         {
             v["group"] = c["id"].clone();
         }
+    }
+    if !v["group"].yes() || v["group"] == v["subGroup"] {
+        v.drop_key("subGroup");
+    }
+    if previous_group != v["group"] {
+        v.drop_key("collapsed");
     }
     if let Some(k) = a.get("date_column") {
         let date = col(d, k.s())?;

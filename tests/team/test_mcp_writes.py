@@ -714,6 +714,8 @@ def test_table_markdown_escaped_cells_round_trip(server):
     md = "| A | B |\n| --- | --- |\n" + r"| `string \| number` | 第一行<br>第二行 |" + "\n" + r"| \\ | \<br> |"
     first = call("create_page", title="Table", markdown=md)["id"]
     exported = call("get_page", page_id=first, format="markdown")["markdown"]
+    assert api.markdown_blocks(exported)[0]["cells"] == blocks(owner, first)[0]["cells"]
+    assert api.block_md({}, blocks(owner, first)[0]) == exported
     second = call("create_page", title="Copy", markdown=exported)["id"]
     for pid in [first, second]:
         assert blocks(owner, pid)[0]["cells"] == [
@@ -787,3 +789,56 @@ def test_create_record_checks_single_mirror_in_another_database(server):
         write("update_record", page_id=db["order"][0], properties=kw["properties"], failed=True)["status"] == 422
     )
     assert post(owner, "sync")["doc"]["pages"][target["id"]]["props"]["b"] == [source["id"]]
+
+
+def test_rich_table_survives_markdown_tool_round_trip(server):
+    app, owner, _ = server
+    p = api.make_page("Rich table")
+    cells = [
+        ["Format", "Code"],
+        ["<strong>第一行<br>第二行</strong>", "<code>a`b</code>"],
+        ["<em>甲<br>乙</em>", "<code>`a | b`</code>"],
+    ]
+    p["blocks"] = [api.make_block("table", cells=cells, widths=[160, 160], header=True)]
+    commit(owner, post(owner, "sync"), {p["id"]: p})
+    call = Remote(app, owner, {"all": True, "rights": RIGHTS, "approval": "trusted"}).tool
+    markdown = call("get_page", page_id=p["id"], format="markdown")["markdown"]
+    assert api.block_md({}, p["blocks"][0]) == markdown
+    assert api.markdown_blocks(markdown)[0]["cells"] == cells
+    copied = call("create_page", title="Copy", markdown=markdown)["id"]
+    assert blocks(owner, copied)[0]["cells"] == cells
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("change", ["Priority", ""])
+def test_update_view_reconciles_subgroup(server, linked, change):
+    app, owner, _ = server
+    host, did, _, _ = record_fixture(owner)
+    write = writer(app, owner)
+    target = {"database_id": did, "view_id": "source"}
+    if linked:
+        host, _, _ = new_note(owner)
+        result = write("link_database", database_id=did, page_id=host, name="Link", layout="table")
+        target.update(page_id=host, block_id=result["block_id"], view_id=result["view_id"])
+
+    def view_on(page):
+        return next(b for b in page["blocks"] if b["type"] == "database")["views"][0]
+
+    state = post(owner, "sync")
+    db, parent = state["doc"]["dbs"][did], state["doc"]["pages"][host]
+    for key in ("status", "priority", "category"):
+        db["columns"].append({"id": key, "name": key.title(), "type": "select", "options": [], "width": 140})
+    view_on(parent).update(group="status", subGroup="priority", collapsed=["old"])
+    commit(owner, state, {host: parent}, {did: db})
+    # A distinct primary group still permits an existing subgroup.
+    write("update_view", **target, group_by="category")
+    preview = post(owner, "sync")["doc"]
+    assert view_on(preview["pages"][host])["subGroup"] == "priority"
+    for key in (change, "status"):
+        result = write("update_view", **target, group_by=key)
+        view = view_on(post(owner, "sync")["doc"]["pages"][host])
+        assert view.get("group", "") == key.lower()
+        assert "subGroup" not in view and "subGroup" not in result["view"]
+        projected = api.configure_view(preview, {**target, "group_by": key}, create=False)
+        assert projected["view"] == view
+        assert not view.get("collapsed")

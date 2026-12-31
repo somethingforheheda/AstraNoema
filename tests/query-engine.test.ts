@@ -675,3 +675,81 @@ test('search uses local timestamps, localized property labels and formula errors
   assert.equal(query(doc,db,{},'¥12,345.00').length, 0)
   assert.equal(query(doc,db,{},'US$12,345.00').length, 1)
 })
+
+test('text search skips bound arithmetic only when neither its result nor its errors can match', () => {
+  const doc = workspace(), host = newPage('Arithmetic')
+  doc.pages[host.id] = host
+  const x = col('number', 'Price', 100, { id: 'price' })
+  const y = col('number', 'Qty', 100, { id: 'qty' })
+  const cost = col('formula', 'Cost', 100, { formula: 'prop("Price") * prop("Qty")' })
+  const db = doc.dbs[createDB(doc, host, 'Search', [col('title'), x, y, cost]).db]
+  const p = row(doc, db, 'A', { price: 7, qty: 6 })
+  let reads = 0
+  Object.defineProperty(p.props, 'price', { enumerable: true, get() { reads++; return 7 } })
+  assert.equal(query(doc, db, {}, '未命中词').length, 0)
+  assert.equal(reads, 0)
+  assert.deepEqual(query(doc, db, {}, '42'), [p])
+  cost.formula = 'prop("Price") / (prop("Qty") - 6)'
+  for (const term of ['未命中词', '计', '计算结果无效', '⚠', '结果无效']) {
+    assert.equal(query(doc, db, {}, term).length, term === '未命中词' ? 0 : 1, term)
+  }
+  cost.formula = 'prop("缺失列") * 2'
+  assert.deepEqual(query(doc, db, {}, '缺失列'), [p])
+  cost.formula = 'if(prop("Qty") > 1, "未命中词", "其他")'
+  assert.deepEqual(query(doc, db, {}, '未命中词'), [p])
+})
+
+test('search preserves long raw digits, rounded labels and distinct formats on equal dates', () => {
+  const doc = workspace(), host = newPage('Formatting')
+  doc.pages[host.id] = host
+  const due = col('date', 'Due', 130, { id: 'day', dateFormat: 'short' })
+  const long = col('date', 'Due long', 130, { id: 'long', dateFormat: 'long' })
+  const cost = col('number', 'Cost', 100, { id: 'cost', format: 'CNY' })
+  const db = doc.dbs[createDB(doc, host, 'Search', [col('title'), due, long, cost]).db]
+  const day = '2026-06-15'
+  const p = row(doc, db, 'A', { day, long: day, cost: 123456789.56789 })
+  const other = row(doc, db, 'B', { day, long: '2026-06-16', cost: 0.1 })
+  for (const term of ['123456789', '¥123,456,789.5679', '5679', '6月15日']) {
+    assert.deepEqual(query(doc, db, {}, term), [p], term)
+  }
+  setCell(doc, other, long, day)
+  assert.deepEqual(query(doc, db, {}, '6月15日'), [p, other])
+  assert.deepEqual(query(doc, db, {}, 'Jun 15, 2026', {lang:'en'}), [p, other])
+})
+
+test('search preserves imported text in number fields and formulas that can concatenate it', () => {
+  const doc = workspace(), host = newPage('Imported')
+  doc.pages[host.id] = host
+  const amount = col('number', 'Amount', 100, { id: 'amount' })
+  const copy = col('formula', 'Copy', 100, { formula: 'prop("Amount")' })
+  const db = doc.dbs[createDB(doc, host, 'Search', [col('title'), amount, copy]).db]
+  const label = row(doc, db, 'A', { amount: '待定' })
+  const raw = row(doc, db, 'B', { amount: 'USD1234567' })
+  assert.deepEqual(query(doc, db, {}, '待定'), [label])
+  copy.formula = 'prop("Amount") + 1'
+  assert.deepEqual(query(doc, db, {}, '待定1'), [label])
+  copy.formula = 'prop("Amount") * 2'
+  assert.deepEqual(query(doc, db, {}, 'USD1234567'), [raw])
+  assert.deepEqual(query(doc, db, {}, '需要数字'), [label, raw])
+})
+
+test('timestamp search keeps minute, column, language and prefix boundaries separate', () => {
+  const doc = workspace(), host = newPage('Time')
+  doc.pages[host.id] = host
+  const db = doc.dbs[createDB(doc, host, 'Search', [
+    col('title'), col('created', 'Created', 140, {dateFormat:'short'}),
+    col('updated', 'Updated', 140, {dateFormat:'long'}),
+  ]).db]
+  const stamp = +new Date(2026, 5, 15, 23, 59, 58)
+  const rows = [0, 1000, 2000].map((delta, i) => {
+    const p = row(doc, db, String(i))
+    p.created = stamp + delta
+    p.updated = stamp + 2000
+    return p
+  })
+  assert.deepEqual(query(doc, db, {}, '2026-06-15'), rows.slice(0, 2))
+  assert.deepEqual(query(doc, db, {}, '2026-06-15 23:59'), rows.slice(0, 2))
+  assert.deepEqual(query(doc, db, {}, '2026年6月16日'), rows)
+  assert.deepEqual(query(doc, db, {}, '2026年6月16日', {lang:'en'}), [])
+  assert.deepEqual(query(doc, db, {}, 'Jun 16, 2026', {lang:'en'}), rows)
+})
