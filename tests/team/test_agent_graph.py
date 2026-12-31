@@ -265,26 +265,42 @@ def test_title_only_assignments_receive_exact_selected_ids_without_page_bodies(m
     second = make_page("白鹭交接单", markdown="只在正文里的验收码 BL591")
     other = make_page("未选中的第三站", markdown="无关内容")
     commit(client, before, {p["id"]: p for p in (first, second, other)})
+
+    def read_or_report(body):
+        # A worker can finish its read before its sibling starts. Reply to
+        # each worker's own conversation, regardless of interleaving.
+        brief = json.loads(body["messages"][1]["content"])
+        pine = "青松" in brief["assignment"]
+        if body["messages"][-1]["role"] == "tool":
+            return "报告一" if pine else "报告二"
+        # Deliberately request the same page from both scopes.
+        return call("read_page", {"page_id": first["id"]}, "read1" if pine else "read2")
+
     mock = site.mock = Script(
         [delegate(description="核对《青松交接单》"), delegate(description="核对《白鹭交接单》", cid="b")],
-        call("read_page", {"page_id": first["id"]}, "read1"),
-        call("read_page", {"page_id": first["id"]}, "read2"),
-        "报告一", "报告二", "已汇总",
+        *([read_or_report] * 4), "已汇总",
     )
     packets = request(client, "generate", mode="agent", prompt="请新建两个子代理分别核对青松交接单和白鹭交接单",
                       pages=[first["id"], second["id"]])
     assert "finished" in packets[-1], packets[-1]
+    assert len(mock.calls) == 6
+    seen = []
     for child in mock.calls[1:-1]:
         assert tools(child) == {"read_page"}
         data = json.loads(next(m["content"] for m in child["messages"] if m["role"] == "user"))
         assert "user_request" not in data
         page = first if "青松" in data["assignment"] else second
         assert data["selected_sources"] == [{"page_id": page["id"], "title": page["title"]}]
-        if child["messages"][-1]["role"] == "tool":
-            receipt = child["messages"][-1]["content"]
+        last = child["messages"][-1]
+        seen.append((page["title"], last["role"]))
+        if last["role"] == "tool":
+            receipt = last["content"]
             assert ("QS793" in receipt) == (page == first)
             assert ("Not in the assigned scope" in receipt) == (page == second)
-    assert "只在正文里" not in str(mock.calls[:3])
+        else:
+            assert "只在正文里" not in str(child)
+    assert sorted(seen) == sorted((p["title"], role) for p in (first, second) for role in ("user", "tool"))
+    assert "只在正文里" not in str(mock.calls[0])
     assert "BL591" not in str(mock.calls)
     assert other["id"] not in str(mock.calls) and other["title"] not in str(mock.calls)
 
