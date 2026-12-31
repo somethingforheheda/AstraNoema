@@ -152,7 +152,7 @@ pub fn hidden(doc: &J, p: &J) -> bool {
 pub fn page<'a>(doc: &'a J, pid: &str, write: bool, trash: bool) -> Result<&'a J> {
     let p = &doc["pages"][pid];
     ensure(
-        p.is_object() && (trash || !hidden(doc, p)),
+        p.is_object() && !p["template"].yes() && (trash || !hidden(doc, p)),
         404,
         "Page not found",
     )?;
@@ -265,10 +265,10 @@ pub fn query(doc: &J, name: &str, a: &J) -> Result<J> {
             let mut pages = 0;
             let mut records = 0;
             for p in doc["pages"].entries().values() {
-                if !hidden(doc, p) {
+                if !hidden(doc, p) && !p["template"].yes() {
                     if !p["db"].yes() {
                         pages += 1;
-                    } else if !p["template"].yes() {
+                    } else {
                         records += 1;
                     }
                 }

@@ -1,4 +1,4 @@
-import { S, change, title } from '../public/state.js'
+import { S, change, title, canEditStructure } from '../public/state.js'
 import {
   L,
   h,
@@ -1148,6 +1148,7 @@ export function slash(p: Page, b: Block, typed: boolean) {
   const choose = (id: string, onInserted?: () => void) => {
     if (!S.team.canEdit(p) || S.doc.pages[p.id] !== p || !p.blocks.includes(b)) return
     if (id !== 'equation' && !availableSource(p)) return
+    if (id === 'build' && !canEditStructure(p)) return
     // Keep the original block until the insertion dialog is confirmed.
     const placement = { replace: typed, source: { type: b.type, html: b.html }, onInserted }
     if (id === 'agent') return S.team.ai.embed(p, b, placement)
@@ -1175,11 +1176,11 @@ export function slash(p: Page, b: Block, typed: boolean) {
     onInserted?.()
   }
   const available = availableSource(p) && S.team.canEdit(p) ? [...mathCommands, ...commands] : mathCommands
-  return available.map(([id, zh, en, icon, aliases]) => ({
+  return available.filter(([id]) => id !== 'build' || canEditStructure(p)).map(([id, zh, en, icon, aliases]) => ({
     id, zh, en, icon, aliases, group: id === 'equation' ? 'advanced' : 'ai', run: (onInserted?: () => void) => choose(id, onInserted),
   }))
 }
 export const emptyChoices = (p: Page) => !availableSource(p) || !S.team.canEdit(p) ? [] : [
   ['bulb', '使用 AI 写作', () => writer(selected(p, [p.blocks[0]]))],
-  ['table', '用 AI 创建数据库', () => S.team.ai.build(p)],
+  ...(canEditStructure(p) ? [['table', '用 AI 创建数据库', () => S.team.ai.build(p)]] : []),
 ]

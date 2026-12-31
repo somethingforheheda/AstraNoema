@@ -386,10 +386,11 @@ pub fn page_bodies(s: &Scope, m: &J) -> Result<J> {
         return Err(err(409, "工作区已变化，请重新同步"));
     }
     let term = if search {
-        Some(text(&m["query"], 512, false)?)
+        Some(text(&m["query"], 512, false)?.to_lowercase())
     } else {
         None
     };
+    let term = term.as_deref();
     let limit = if term.is_some() {
         16 * 1024 * 1024
     } else if m["prefetch"] == true {

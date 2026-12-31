@@ -173,6 +173,7 @@ pub fn sync_account(
                 "UPDATE site_accounts SET name=? WHERE user_id=?",
                 params![name, u.id],
             )?;
+            d.execute("UPDATE site_local_accounts SET name=? WHERE user_id=?", params![name, u.id])?;
             Ok(())
         };
         if site.id.is_empty() {
@@ -199,7 +200,7 @@ pub fn sync_account(
                 "password" => {
                     let c = creds.ok_or_else(invalid)?;
                     d.execute(
-                        "UPDATE users SET salt=?,verifier=?,scheme=? WHERE id=?",
+                        "UPDATE users SET salt=?,verifier=?,scheme=? WHERE id=? AND verifier IS NOT NULL",
                         params![c.0, c.1, c.2, id],
                     )?;
                     d.execute("DELETE FROM sessions WHERE user=?", [id])?;
@@ -324,7 +325,8 @@ fn allow_next(db: &Db, owner: &str) -> Result<()> {
     let (cap, used): (i64, i64) = db.query_row(
         "SELECT COALESCE((SELECT workspace_limit FROM site_quotas WHERE user_id=?1),
           (SELECT workspace_limit FROM site_settings WHERE id=1 AND EXISTS
-            (SELECT 1 FROM site_accounts WHERE user_id=?1)),0),
+            (SELECT 1 FROM site_accounts WHERE user_id=?1 UNION ALL
+             SELECT 1 FROM site_local_accounts WHERE user_id=?1)),0),
         (SELECT COUNT(*) FROM workspaces WHERE owner=?1) +
         EXISTS(SELECT 1 FROM users WHERE id=?1 AND rowid=
             (SELECT rowid FROM users WHERE kind='owner' ORDER BY rowid LIMIT 1))",
@@ -444,6 +446,12 @@ pub fn remove(reg: &Registry, runs: &Runs, s: &Scope, m: &J) -> Result<J> {
                 "DELETE FROM workspaces WHERE id=? AND owner=?",
                 params![wid, s.u.id],
             )? == 1,
+        )?;
+        p.execute(
+            "DELETE FROM site_local_accounts WHERE NOT EXISTS
+             (SELECT 1 FROM site_memberships m WHERE m.user_id=site_local_accounts.user_id)
+             AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.owner=site_local_accounts.user_id)",
+            [],
         )?;
         bump_registry_access(p)?;
         // Refresh the workspace picker without invalidating an independent

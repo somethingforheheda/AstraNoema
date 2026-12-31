@@ -1347,6 +1347,34 @@ test('settings workspace sync, container-safe team history restore, Cmd+K quick 
     closeModal()
   })
 
+  await t.test('a directly shared content-only record can use text templates but cannot add databases', () => {
+    const { page, info, team, templateGallery, closeModal } = fixture()
+    info.roles[page.id] = 3
+    info.records[page.id] = true
+    assert.ok(team.canEdit(page))
+    assert.equal(team.emptyChoices(page).some((row: unknown[]) => row[1] === '用 AI 创建数据库'), false)
+    assert.equal(team.slash(page, page.blocks[0], true).some((cmd: {id:string}) => cmd.id === 'build'), false)
+    templateGallery(page)
+    assert.ok(!button('应用到当前页面').disabled)
+    allNodes(dialog).find(node => node.classList?.contains('tpl-item') && textOf(node).includes('项目路线图'))!.click()
+    assert.ok(button('应用到当前页面').disabled)
+    assert.match(textOf(dialog), /需要页面结构编辑权限/)
+    closeModal()
+  })
+
+  await t.test('CSV merge distinguishes a content projection from a real host lock', () => {
+    const { S, info, page, createDB, setupTransfer } = fixture()
+    setupTransfer()
+    const b = createDB(S.doc, page)
+    page.blocks = [b]
+    page.locked = true
+    info.roles[page.id] = info.dbRoles[b.db] = 3
+    const ctx = {p:page,b,db:S.doc.dbs[b.db]}
+    assert.equal(S.canMergeCSV(ctx),true)
+    info.pageLocks = {[page.id]:true}
+    assert.equal(S.canMergeCSV(ctx),false)
+  })
+
   await t.test('template buttons recheck permission and child pages inherit full width', () => {
     const { S, info, page, pref, templateGallery, createEditorStructure } = fixture()
     templateGallery(page)
@@ -1473,7 +1501,7 @@ test('group keys preserve full choices, people and checkbox values without chang
   const check = { id: 'done', type: 'check' }
   const relation = { id: 'ref', type: 'relation', target: 'other' }
   const db = { id: 'db', columns: [tags, person, check, relation] }
-  const doc = { dbs: { other: { order: ['target'] } }, pages: { target: { title: 'Target' } } }
+  const doc = { dbs: { other: { page: 'host', order: ['target'] } }, pages: { host: { title: 'Host' }, target: { title: 'Target', db: 'other' } } }
   for (const [column, key, expected] of [
     [tags, names[0], [names[0]]], [tags, names[1], [names[1]]], [tags, '', []],
     [person, 'member', ['member']], [person, '', []], [check, 'true', true], [check, 'false', false],

@@ -1,6 +1,6 @@
 import type {Block,Column,ColumnOption,Database,MediaRef,NotebookDoc,Page,TeamPerson,View} from './types.js'
 import type {ArchiveSource,ZipEntry} from './archive.js'
-import {workspace,newPage,block,createDB,col,row,delimited,inferType,normalizeDateText,parseCell,setCell,escapeText,validateDoc,uid,newView,colors,importedCaption,trashed,markdownFence} from './model.js'
+import {workspace,newPage,block,createDB,col,row,delimited,inferType,normalizeDateText,parseCell,setCell,escapeText,validateDoc,uid,newView,colors,importedCaption,trashed,markdownFence,safeURL} from './model.js'
 import {filePath,textCRC32} from './archive.js'
 
 export interface ParsedCsvTable {
@@ -1129,7 +1129,7 @@ export function exportEntries(
     return path
   }
   function mediaPath(m: MediaRef,from: string): string{
-    if(m.url)return m.url
+    if(m.url)return safeURL(m.url)
     if(!m.asset)return ''
     let target=assets.get(m.asset)
     if(!target){

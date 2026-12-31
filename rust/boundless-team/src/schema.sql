@@ -14,6 +14,16 @@ CREATE TABLE IF NOT EXISTS invites (
 CREATE TABLE IF NOT EXISTS spaces (
  id TEXT PRIMARY KEY, name TEXT, owner TEXT, visibility TEXT, kind TEXT, default_role INTEGER);
 CREATE TABLE IF NOT EXISTS membership (space TEXT,user TEXT,role INTEGER,PRIMARY KEY(space,user));
+-- Promotions via an invitation and via the member directory must restore
+-- the same owner rights. Never recreate a membership after a transfer.
+CREATE TRIGGER IF NOT EXISTS restore_owned_spaces AFTER UPDATE OF kind,disabled ON users
+WHEN NEW.disabled=0 AND NEW.kind IN ('member','admin','owner') BEGIN
+    INSERT OR REPLACE INTO membership(space,user,role)
+        SELECT id,NEW.id,5 FROM spaces WHERE owner=NEW.id;
+END;
+INSERT OR IGNORE INTO membership(space,user,role)
+    SELECT s.id,s.owner,5 FROM spaces s JOIN users u ON u.id=s.owner
+    WHERE u.disabled=0 AND u.kind IN ('member','admin','owner');
 CREATE TABLE IF NOT EXISTS space_requests (space TEXT,user TEXT,created INTEGER,PRIMARY KEY(space,user));
 CREATE TABLE IF NOT EXISTS creators (pid TEXT PRIMARY KEY,user TEXT);
 CREATE TABLE IF NOT EXISTS public_discussions (cid TEXT PRIMARY KEY,link TEXT);
@@ -50,7 +60,8 @@ CREATE TABLE IF NOT EXISTS version_refs (pid TEXT,asset TEXT,rev INTEGER,PRIMARY
 CREATE INDEX IF NOT EXISTS version_asset_index ON version_refs(asset);
 CREATE TABLE IF NOT EXISTS discussion (
  id TEXT PRIMARY KEY,pid TEXT,author TEXT,bid TEXT,quote TEXT,body TEXT,created INTEGER,
- updated INTEGER,parent TEXT,resolved INTEGER DEFAULT 0,reactions TEXT DEFAULT '{}',proposal TEXT);
+ updated INTEGER,parent TEXT,resolved INTEGER DEFAULT 0,reactions TEXT DEFAULT '{}',proposal TEXT,
+ deleted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS thread_index ON discussion(pid);
 CREATE TABLE IF NOT EXISTS anchors (cid TEXT PRIMARY KEY,pid TEXT,bid TEXT,pos INTEGER);
 CREATE INDEX IF NOT EXISTS anchor_blocks ON anchors(pid,bid);

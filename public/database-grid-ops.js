@@ -1,5 +1,5 @@
 // Auto-generated from web/database-grid-ops.ts by ops/web-build.ts. Do not edit directly.
-import {assignablePerson, empty, tagTypes} from './model.js'
+import {activeRelationTarget, assignablePerson, column, empty, tagTypes} from './model.js'
 import {EdgeAutoScroller, computeFillSeries} from './db-interact.js'
 import {computeFillDragTarget, findMountedCellElement, isCellInFillPreview, isMultiCellSelection} from './database-selection.js'
 const ARRAY_EMPTY_TYPES = /* @__PURE__ */ new Set(["person", "relation", "multi", "file"]);
@@ -176,8 +176,16 @@ class TableGridOpsController {
     const plan = (rec, col, raw, copy) => {
       if (col.type === "relation") {
         const value = copy ? raw : host.parseCellValue(doc, col, raw, { add: false });
-        if (!empty(raw) && empty(value) || !host.canSetRelation(doc, col, rec, value)) {
+        if (!empty(raw) && empty(value) || Array.isArray(value) && value.some((id) => !activeRelationTarget(doc, col, id)) || !host.canSetRelation(doc, col, rec, value)) {
           skippedLink = true;
+          return;
+        }
+        return { rec, col, raw: value, copy: true };
+      }
+      if (col.type === "number") {
+        const value = typeof raw === "number" ? raw : host.parseCellValue(doc, col, raw, { add: false });
+        if (isInvalidNumericPaste(col, String(raw ?? ""), value) || typeof value === "number" && !Number.isFinite(value)) {
+          skippedValue = true;
           return;
         }
         return { rec, col, raw: value, copy: true };
@@ -235,7 +243,7 @@ class TableGridOpsController {
           for (let i = 0; i < slice.count; i++) {
             const col = ctx.cols[slice.reverse ? slice.end - i : slice.start + i];
             if (!writable(col)) continue;
-            const cell = plan(rec, col, filled[i], col.type === refType);
+            const cell = plan(rec, col, filled[i], col.type === refType && !tagTypes.includes(col.type));
             if (cell) yield cell;
           }
         }
@@ -244,7 +252,7 @@ class TableGridOpsController {
     const first = writes.next();
     if (first.done) {
       if (skippedLink) host.toast(host.L("\u5173\u8054\u4E0D\u53EF\u7F16\u8F91\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Relation is not editable. Original values kept."));
-      else if (skippedValue) host.toast(host.L("\u9009\u9879\u6216\u65E5\u671F\u65E0\u6548\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Invalid option or date. Original values kept."));
+      else if (skippedValue) host.toast(host.L("\u9009\u9879\u3001\u65E5\u671F\u6216\u6570\u5B57\u65E0\u6548\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Invalid option, date or number. Original values kept."));
       else if (skipped) host.toast(host.L("\u6210\u5458\u4E0D\u53EF\u7528\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Person unavailable. Original values kept."));
       return;
     }
@@ -268,7 +276,7 @@ class TableGridOpsController {
     );
     if (!applied) return;
     this.selection.syncSelectionDOM(this.host.getContext(drag.block));
-    host.toast(skippedLink ? host.L("\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7F16\u8F91\u7684\u5173\u8054", "Skipped read-only relations.") : skippedValue ? host.L("\u5DF2\u8DF3\u8FC7\u65E0\u6548\u9009\u9879\u6216\u65E5\u671F", "Skipped invalid options or dates.") : skipped ? host.L("\u5DF2\u586B\u5145\uFF0C\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7528\u7684\u6210\u5458", "Filled cells. Unavailable people skipped.") : host.L("\u5DF2\u586B\u5145\u5E8F\u5217", "Filled series"), host.L("\u64A4\u9500", "Undo"), () => host.undo());
+    host.toast(skippedLink ? host.L("\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7F16\u8F91\u7684\u5173\u8054", "Skipped read-only relations.") : skippedValue ? host.L("\u5DF2\u8DF3\u8FC7\u65E0\u6548\u9009\u9879\u3001\u65E5\u671F\u6216\u6570\u5B57", "Skipped invalid options, dates or numbers.") : skipped ? host.L("\u5DF2\u586B\u5145\uFF0C\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7528\u7684\u6210\u5458", "Filled cells. Unavailable people skipped.") : host.L("\u5DF2\u586B\u5145\u5E8F\u5217", "Filled series"), host.L("\u64A4\u9500", "Undo"), () => host.undo());
   }
   stepCell(ctx, pageOrId, colOrId, dy, dx, extend = false) {
     const active = this.host.getContext(ctx.b.id) ?? ctx;
@@ -312,13 +320,21 @@ class TableGridOpsController {
     const fill = hasMulti && data.length === 1 && data[0].length === 1;
     const people = this.host.getTeamPeople();
     let skipped = 0, skippedPeople = 0, skippedLinks = 0, skippedValues = 0;
-    const parse = (rec, prop, txt, write) => {
+    const claimed = /* @__PURE__ */ new Map();
+    const parse = (rec, prop, txt, write, index) => {
       const raw = this.host.parseCellValue(doc, prop, txt, { people, add: write && !ctx.configLocked });
       const restricted = ctx.configLocked && tagTypes.includes(prop.type);
       const value = restricted ? allowedOption(prop, raw) : raw;
       const invalid = !!txt.trim() && empty(value);
-      if (prop.type === "relation" && (invalid || !this.host.canSetRelation(doc, prop, rec, value))) {
-        if (!write) skippedLinks++;
+      if (prop.type === "relation") {
+        const source = index ?? rec;
+        const keys = prop.mirror && prop.target && column(doc.dbs[prop.target], prop.mirror)?.single && Array.isArray(value) ? value.map((id) => prop.mirror + ":" + id) : [];
+        if (source === void 0 || invalid || !this.host.canSetRelation(doc, prop, rec, value) || keys.some((key) => claimed.has(key) && claimed.get(key) !== source)) {
+          if (!write) skippedLinks++;
+          return void 0;
+        }
+        if (!write) for (const key of keys) claimed.set(key, source);
+        return value;
       } else if (invalid && prop.type === "person") {
         if (!write) skippedPeople++;
       } else if (invalid && (prop.type === "date" || restricted)) {
@@ -328,7 +344,7 @@ class TableGridOpsController {
       } else return value;
       return void 0;
     };
-    const accepts = (rec, prop, txt) => this.writable(ctx, prop) && parse(rec, prop, txt, false) !== void 0;
+    const accepts = (rec, prop, txt, index) => this.writable(ctx, prop) && parse(rec, prop, txt, false, index) !== void 0;
     const rows = /* @__PURE__ */ new Set();
     const append = /* @__PURE__ */ new Set();
     if (fill) {
@@ -342,7 +358,7 @@ class TableGridOpsController {
         let usable = false;
         line.forEach((txt, j) => {
           const prop = cols[left + j];
-          if (prop ? accepts(rec, prop, txt) : !ctx.configLocked) usable = true;
+          if (prop ? accepts(rec, prop, txt, i) : !ctx.configLocked) usable = true;
         });
         if (!usable) return;
         required = Math.max(required, left + line.length);
@@ -361,9 +377,9 @@ class TableGridOpsController {
       ctx,
       rows,
       () => {
-        const write = (record, prop, txt) => {
+        const write = (record, prop, txt, index) => {
           if (!record || !rows.has(record) || !this.writable(ctx, prop)) return;
-          const parsed = parse(record, prop, txt, true);
+          const parsed = parse(record, prop, txt, true, index);
           if (parsed !== void 0) this.host.writeCell(doc, record, prop, parsed);
         };
         if (fill) {
@@ -385,7 +401,7 @@ class TableGridOpsController {
           }
           if (!record || !rows.has(record)) continue;
           for (let j = 0; j < lineItems.length; j++) {
-            write(record, cols[left + j], lineItems[j]);
+            write(record, cols[left + j], lineItems[j], i);
           }
         }
       },
@@ -394,7 +410,7 @@ class TableGridOpsController {
       true
     );
     if (!applied) return;
-    const message = skippedLinks ? this.host.L("\u5DF2\u7C98\u8D34\u53EF\u5199\u5355\u5143\u683C\uFF0C\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7F16\u8F91\u7684\u5173\u8054", "Pasted writable cells. Skipped read-only relations.") : skippedPeople || skippedValues ? this.host.L(
+    const message = skippedLinks ? this.host.L("\u5DF2\u7C98\u8D34\u53EF\u5199\u5355\u5143\u683C\uFF0C\u5DF2\u8DF3\u8FC7 " + skippedLinks + " \u4E2A\u51B2\u7A81\u6216\u4E0D\u53EF\u7F16\u8F91\u7684\u5173\u8054", "Pasted writable cells. Skipped read-only relations or conflicts (" + skippedLinks + ").") : skippedPeople || skippedValues ? this.host.L(
       "\u5DF2\u8DF3\u8FC7 " + (skippedPeople + skippedValues + skipped) + " \u4E2A\u65E0\u6CD5\u8BC6\u522B\u7684\u5355\u5143\u683C\uFF0C\u539F\u503C\u4E0D\u53D8",
       "Skipped " + (skippedPeople + skippedValues + skipped) + " unrecognized cells. Original values kept."
     ) : skipped ? this.host.L(

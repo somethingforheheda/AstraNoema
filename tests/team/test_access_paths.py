@@ -441,3 +441,115 @@ def test_neon_hidden_views_still_count_towards_pin_limit(server):
     assert len(layout["tabs"][0]["sections"]) == 3
     layout["tabs"][0]["name"] = "Renamed"
     post(peer, "sidebar-save", **layout)
+
+
+def test_page_lock_prevents_record_creation_for_content_editors_and_public_forms(server):
+    app, owner, _ = server
+    member = add(app, owner, "contenteditor")
+    uid = post(member, "me")["user"]["id"]
+    host, did, *_ = group_db(owner, uid)
+    post(owner, "grant", page=host, target=uid, role=3)
+    path = publish(owner, host, 4, records=True)
+    guest = connect(app)
+    visit(guest, path)
+    state = post(owner, "sync")
+    commit(owner, state, {host: dict(state["doc"]["pages"][host], locked=True)})
+    for client, prefix in [(member, ""), (guest, path)]:
+        state = post(client, "sync", path=prefix)
+        assert state["pageLocks"][host]
+        db = state["doc"]["dbs"][did]
+        record = make_page("New row", host, db=did, num=3)
+        db["seq"] += 1
+        db["order"].append(record["id"])
+        result = commit(client, state, {record["id"]: record}, {did: db}, path=prefix, status=403)
+        assert "锁定" in result["error"]
+    assert post(owner, "sync")["doc"]["dbs"][did]["seq"] == 2
+
+
+def test_restoring_a_member_recovers_only_still_owned_spaces_and_groups(server):
+    app, owner, _ = server
+    member = add(app, owner, "creator")
+    uid = post(member, "me")["user"]["id"]
+    owned = [post(member, "space", name=kind, kind=kind)["id"] for kind in ("space", "group")]
+    extra = post(owner, "space", name="Other")["id"]
+    post(owner, "membership", user=uid, id=extra, role=4)
+    post(owner, "role", user=uid, kind="guest")
+    post(owner, "role", user=uid, kind="member")
+    restored = post(member, "members")["spaces"]
+    assert {s["id"] for s in restored} == set(owned)
+    assert all(s["users"][uid] == 5 for s in restored)
+
+
+def test_transfer_respects_parent_access_and_retires_subtree_and_space_invitations(server):
+    app, owner, site = server
+    peer = add(app, owner, "successor")
+    uid = post(peer, "me")["user"]["id"]
+    root = make_page("Private")
+    child = make_page("Child", root["id"])
+    root["blocks"] = [make_block("page", page=child["id"])]
+    commit(owner, post(owner, "sync"), {p["id"]: p for p in (root, child)})
+    for p in (root, child):
+        post(owner, "invite", kind="guest", page=p["id"])
+    post(owner, "transfer", 422, page=child["id"], target=uid)
+    assert post(owner, "sharing", page=child["id"])["owner"] != uid
+    post(owner, "transfer", page=root["id"], target=uid)
+    sid = post(owner, "space", name="Transfer")["id"]
+    post(owner, "membership", id=sid, user=uid, role=4)
+    post(owner, "invite", kind="member", team=sid)
+    post(owner, "transfer-space", id=sid, user=uid)
+    with site.db() as db:
+        assert not db.execute("SELECT 1 FROM invites").fetchone()
+
+
+def test_enabling_an_already_active_user_preserves_connections_and_invitations(server):
+    app, owner, site = server
+    editor = add(app, owner, "enabled")
+    data = post(editor, "sync")
+    uid = data["user"]["id"]
+    post(editor, "api-create", name="Retained", write=False)
+    post(editor, "invite", kind="guest", page=data["doc"]["home"])
+    post(owner, "disable", user=uid, disabled=False)
+    assert post(editor, "me")["user"]["id"] == uid
+    with site.db() as db:
+        assert db.execute("SELECT 1 FROM apikeys WHERE user=?", (uid,)).fetchone()
+        assert db.execute("SELECT 1 FROM invites WHERE creator=?", (uid,)).fetchone()
+    post(owner, "disable", user=uid, disabled=True)
+    with site.db() as db:
+        assert not db.execute("SELECT 1 FROM apikeys WHERE user=?", (uid,)).fetchone()
+        assert not db.execute("SELECT 1 FROM invites WHERE creator=?", (uid,)).fetchone()
+
+
+def test_column_rules_reject_disabled_users_and_allow_active_guests(server):
+    app, owner, _ = server
+    creator = add(app, owner, "dbowner")
+    peer = add(app, owner, "inactivepeer")
+    peer_id = post(peer, "me")["user"]["id"]
+    host, did, *_ = group_db(owner, peer_id)
+
+    # Active user can be granted, then disabled; unchanged grants survive unrelated edits,
+    # while new or altered grants for disabled accounts are rejected and removal works.
+    post(owner, "rules", page=host, db=did, rules=dict(columns={"body": {"default": 1, "grants": {peer_id: 4}}}))
+    post(owner, "disable", user=peer_id, disabled=True)
+    post(owner, "rules", 403, page=host, db=did, rules=dict(columns={"body": {"default": 1, "grants": {peer_id: 1}}}))
+    post(owner, "rules", page=host, db=did, rules=dict(columns={"body": {"default": 0, "grants": {peer_id: 4}}}))
+    post(owner, "rules", page=host, db=did, rules=dict(columns={"body": {"default": 1, "grants": {}}}))
+    post(owner, "rules", 403, page=host, db=did, rules=dict(columns={"body": {"default": 1, "grants": {peer_id: 4}}}))
+
+    # A non-admin database owner sees active shared guests (direct and inherited) and can grant column rules.
+    parent = make_page("Shared parent")
+    sub_host, sub_did, *_ = group_db(creator, post(creator, "me")["user"]["id"])
+    state = post(creator, "sync")
+    child = state["doc"]["pages"][sub_host]
+    child["parent"] = parent["id"]
+    parent["blocks"] = [make_block("page", page=sub_host)]
+    commit(creator, state, {parent["id"]: parent, sub_host: child})
+    direct_guest = add(app, creator, "directguest", kind="guest", page=sub_host, role=4)
+    inherited_guest = add(app, creator, "parentguest", kind="guest", page=parent["id"], role=4)
+    dg_id = post(direct_guest, "me")["user"]["id"]
+    ig_id = post(inherited_guest, "me")["user"]["id"]
+    listed = {p["id"] for p in post(creator, "sharing", page=sub_host)["people"]}
+    assert dg_id in listed and ig_id in listed and peer_id not in listed
+    post(creator, "rules", page=sub_host, db=sub_did, rules=dict(
+        columns={"body": {"default": 1, "grants": {dg_id: 4, ig_id: 4}}}
+    ))
+    assert post(creator, "sync")["rules"][sub_did]["columns"]["body"]["grants"] == {dg_id: 4, ig_id: 4}

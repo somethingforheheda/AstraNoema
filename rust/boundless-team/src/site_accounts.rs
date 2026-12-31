@@ -166,6 +166,62 @@ pub fn index(db: &Db, id: &str, ws: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn index_local(db: &Db, id: &str, username: &str, name: &str, created: i64) -> Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO site_local_accounts(user_id,username,name,created)
+         SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM users WHERE id=?1)
+           AND NOT EXISTS(SELECT 1 FROM site_accounts WHERE user_id=?1)",
+        params![id, username, name, created],
+    )?;
+    Ok(())
+}
+
+// Backfill local identities from older releases without importing their
+// credentials or creating a primary workspace membership.
+pub fn recover_local_accounts(reg: &Registry) -> Result<()> {
+    let mut db = reg.primary.db()?;
+    let candidates = all(&db, "SELECT DISTINCT workspace FROM site_memberships m
+        JOIN workspaces w ON w.id=m.workspace
+        WHERE NOT EXISTS (SELECT 1 FROM users WHERE id=m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM site_accounts WHERE user_id=m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM site_local_accounts WHERE user_id=m.user_id)
+        UNION SELECT workspace FROM site_legacy_workspaces", [])?;
+    for row in candidates {
+        let wid = row["workspace"].s();
+        let child = reg.resolve(wid)?;
+        let users = all(&*child.db()?, "SELECT id,username,name,created FROM users
+            WHERE kind!='anonymous' AND verifier IS NOT NULL", [])?;
+        tx(&mut db, true, |p| {
+            for user in &users {
+                let id = user["id"].s();
+                index_local(p, id, user["username"].s(), user["name"].s(), user["created"].n())?;
+                index(p, id, wid)?;
+            }
+            Ok(())
+        })?;
+        reg.remove(wid)?;
+    }
+    Ok(())
+}
+
+fn revoke_child_shares(reg: &Registry, user: &str) -> Result<()> {
+    // Never hold the primary write lock while waiting for a child database.
+    // The committed ban already blocks resolution in every workspace.
+    for row in all(&*reg.primary.db()?, "SELECT id FROM workspaces", [])? {
+        let site = match reg.resolve(row["id"].s()) {
+            Err(Problem(404, _)) => continue,
+            other => other?,
+        };
+        tx(&mut *site.db()?, true, |db| {
+            if crate::admin::revoke_shares(db, user)? > 0 {
+                bump(db)?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 fn accept(app: &App, h: &HeaderMap, m: &J) -> Result<J> {
     let wid = m["workspace"].as_str().ok_or_else(invalid)?;
     let invite = text(&m["invite"], 90, false)?;
@@ -266,6 +322,9 @@ pub fn api(app: &App, h: &HeaderMap, m: &J, peer: &str) -> Result<Response> {
             })?;
             if action == "admin-ban" {
                 app.live.broadcast(None, "sync");
+                if m["banned"] == true {
+                    revoke_child_shares(&app.reg, m["user"].s())?;
+                }
             }
             out
         }

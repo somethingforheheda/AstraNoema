@@ -46,7 +46,7 @@ import {
 import { paneLive } from './panels'
 import { share } from './members'
 import { cfg } from './ai-config'
-type Anchor = Partial<Pick<DiscussionEntry, 'bid' | 'quote' | 'offset' | 'parts' | 'resolved' | 'parent'>>
+type Anchor = Partial<Pick<DiscussionEntry, 'bid' | 'quote' | 'offset' | 'parts' | 'resolved' | 'deleted' | 'parent'>>
 type DiscussionAction =
   | ['edit-comment', DiscussionEntry, {body: string}]
   | ['delete-comment', DiscussionEntry]
@@ -73,7 +73,7 @@ export const counts = new Map<string, number>()
 export function updateCounts(p: Page, items: readonly Anchor[]) {
   const byBlock = new Map<string, number>()
   for (const item of items) {
-    if (item.bid && !item.resolved && !item.parent)
+    if (item.bid && !item.deleted && !item.resolved && !item.parent)
       byBlock.set(item.bid, (byBlock.get(item.bid) || 0) + 1)
   }
   const prefix = p.id + '/'
@@ -208,7 +208,7 @@ export async function inbox() {
     list.replaceChildren()
     for (const n of rows) {
       const p = n.pid ? S.doc.pages[n.pid] : undefined
-      if (!p && !n.chat) continue
+      if ((!p && !n.chat) || (n.chat && S.team.aiEnabled === false)) continue
       if (p && trashed(S.doc, p)) continue
       const open = async () => {
         const seq = ++navSeq,
@@ -741,13 +741,13 @@ export async function comments(
     const detached = c.offset === null && !c.parts
     const own = c.author === S.team.info.user.id
     const actions: HTMLButtonElement[] = []
-    if (own && role >= 2)
+    if (!c.deleted && own && role >= 2)
       actions.push(
         item('pen', '编辑评论', () =>
           promptText('编辑评论', c.body, (body: string) => apply('edit-comment', c, { body }), '内容', true),
         ),
       )
-    if ((own && role >= 2) || role === 5)
+    if (!c.deleted && ((own && role >= 2) || role === 5))
       actions.push(
         item('trash', '删除评论', () =>
           confirmAction('删除评论？', '此操作会移除评论。', () => apply('delete-comment', c), '删除', true),
@@ -761,7 +761,8 @@ export async function comments(
         actions.length
           ? ib('more', '评论操作', (_: unknown, t: HTMLElement) => pop(t, actions, { width: 180 }))
           : null,
-        !c.parent && p && (own || (!S.team.public && S.team.canEdit(p))) && role >= 2
+        !c.parent && !c.deleted && !c.finalized && (!c.proposal || c.proposal.status === 'pending') &&
+        p && (own || (!S.team.public && S.team.canEdit(p))) && role >= 2
           ? ib(c.resolved ? 'undo' : 'check', c.resolved ? '重新打开' : '解决讨论', async (_: unknown, el: HTMLButtonElement) => {
               if (busy.has(c.id)) return
               el.disabled = true
@@ -792,7 +793,7 @@ export async function comments(
       const status = c.proposal.status
       container.append(div('bl-preview', c.proposal.text || '删除这段文字'))
       if (status !== 'pending') container.append(badge(status === 'accepted' ? '已接受' : '已拒绝'))
-      else if (p && !S.team.public && S.team.canEdit(p))
+      else if (!c.resolved && p && !S.team.public && S.team.canEdit(p))
         container.append(
           row(
             c.offset === null ? null : button('接受', () => apply('review', c, { accept: true })),
@@ -800,7 +801,7 @@ export async function comments(
           ),
         )
     }
-    if (role >= 2) {
+    if (!c.deleted && role >= 2) {
       const tools = row()
       for (const [key, value] of Object.entries(c.reactions || {}))
         tools.append(reactionButton(key, () => apply('reaction', c, { emoji: key }), value.count, value.mine))

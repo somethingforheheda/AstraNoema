@@ -525,6 +525,7 @@ export interface TeamSession {
   readonly admin?: boolean
   readonly access: number
   readonly info: TeamSessionInfo
+  readonly aiEnabled?: boolean
   readonly ai: TeamAIExtension
   readonly searchIndex?: TeamSearchIndex
   cachedFile?(id: string): Promise<{ blob: Blob; signal: AbortSignal } | null>

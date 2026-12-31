@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS site_accounts (
     user_id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
     salt BLOB NOT NULL, verifier BLOB NOT NULL, scheme TEXT NOT NULL,
     home_workspace TEXT NOT NULL, created INTEGER NOT NULL, disabled INTEGER NOT NULL DEFAULT 0);
+-- Independently invited child accounts remain local sign-ins. Their names
+-- need not be unique across workspaces. Only the ID is a site-wide key.
+CREATE TABLE IF NOT EXISTS site_local_accounts (
+    user_id TEXT PRIMARY KEY, username TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS site_bans (user_id TEXT PRIMARY KEY, stamp INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS site_quotas (
     user_id TEXT PRIMARY KEY, storage_bytes INTEGER NOT NULL, file_bytes INTEGER NOT NULL,

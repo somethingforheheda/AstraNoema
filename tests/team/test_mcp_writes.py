@@ -465,3 +465,50 @@ def test_neon_removing_a_lane_promotes_nested_columns(server, move):
         remote.tool("remove_block", page_id=pid, block_id=left["id"], if_revision=rev)
     assert [(b["columns"], b["side"], b["columnWidths"]) for b in blocks(owner, pid)] == [
         ("inside", 0, [2, 3]), ("inside", 1, [2, 3])]
+
+
+def test_mcp_excludes_database_templates_from_options_grants_and_page_tools(server):
+    app, owner, _ = server
+    host = api.make_page("Projects")
+    did = "dbtpl" + "1" * 11
+    tpl = api.make_page("Template Row", host["id"])
+    tpl.update(db=did, template=True, blocks=[api.make_block("text", "Template steps")])
+    rec = api.make_page("Real Row", host["id"])
+    rec.update(db=did, num=1, blocks=[api.make_block("text", "Real content")])
+    host["blocks"] = [
+        api.make_block("text", "Intro"),
+        dict(api.make_block("database", ""), db=did, views=[dict(
+            id="v1", name="Table", layout="table", sorts=[], filters=[], hidden=[], widths={}, wrap={}, calc={},
+        )]),
+    ]
+    db = dict(
+        id=did, page=host["id"], title="Projects DB", order=[rec["id"]], seq=1,
+        templates=[tpl["id"]], columns=[dict(id="title", type="title", name="Name", width=280, options=[])],
+    )
+    commit(owner, post(owner, "sync"), {host["id"]: host, tpl["id"]: tpl, rec["id"]: rec}, {did: db})
+
+    options = post(owner, "mcp-options")["items"]
+    page_ids = {item["id"] for item in options if item["kind"] == "pages"}
+    assert host["id"] in page_ids and rec["id"] in page_ids and tpl["id"] not in page_ids
+
+    post(owner, "api-create", 403, name="tpl-only", grant=dict(
+        pages=[tpl["id"]], dbs=[], all=False, children=False, approval="trusted", rights=RIGHTS,
+    ))
+
+    db_only = Remote(app, owner, dict(dbs=[did], pages=[], all=False, children=False, approval="trusted", rights=RIGHTS))
+    info = db_only.tool("workspace_info")
+    assert info["homepage"] != tpl["id"] and info["page_count"] == 0 and info["record_count"] == 1
+
+    full = Remote(app, owner, dict(all=True, rights=RIGHTS, approval="trusted"))
+    rev = full.tool("workspace_info")["revision"]
+    assert full.tool("get_page", failed=True, page_id=tpl["id"])["status"] == 404
+    assert full.tool("update_page", failed=True, page_id=tpl["id"], title="Renamed", if_revision=rev)["status"] == 404
+    assert full.tool("trash_page", failed=True, page_id=tpl["id"], if_revision=rev)["status"] == 404
+    assert full.tool("create_page", failed=True, parent_id=tpl["id"], title="Under tpl", if_revision=rev)["status"] == 404
+    state = post(owner, "sync")
+    assert not state["doc"]["pages"][tpl["id"]].get("trash")
+    assert state["doc"]["pages"][tpl["id"]]["title"] == "Template Row"
+
+    # Deleting a host page containing a database with templates still succeeds cleanly.
+    full.tool("trash_page", page_id=host["id"], if_revision=rev)
+    assert post(owner, "sync")["doc"]["pages"][host["id"]].get("trash")

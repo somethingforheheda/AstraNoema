@@ -23,7 +23,7 @@ import { hide, quiet, sidebarClosedIfNeeded, sub } from './widgets'
 export { sourceChooser } from './chat-picker'
 
 export function historyChat() {
-  if (!S.team.public) historyDialog(id => chatPage(id))
+  if (!S.team.public && S.team.aiEnabled !== false) historyDialog(id => chatPage(id))
 }
 
 export const inChatPage = () => !!document.querySelector('#main > .bl-chat-page')
@@ -46,7 +46,7 @@ export function backToNote() {
 }
 
 export function chatPage(id = '', fromHistory = false, options: ChatOptions = {}) {
-  if (S.team.public) return
+  if (S.team.public || S.team.aiEnabled === false) return
   if (fromHistory && resumeVisit(id)) return
   const hash = '#/ai/' + id
   if (!fromHistory && location.hash !== hash) {
@@ -113,7 +113,7 @@ function chatLayout(full: () => boolean) {
 }
 
 export async function chat(sel?: Selection, options: ChatOptions = {}) {
-  if (S.team.public) return
+  if (S.team.public || S.team.aiEnabled === false) return
   if (sel && !currentSelection(sel)) return toast('原文或权限已变化，请重新选择')
   // Explicit New (id: ''), history links and dedicated inline tasks own
   // their own destination. Only the generic AI entry resumes the last thread.

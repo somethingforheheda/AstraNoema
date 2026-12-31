@@ -8,7 +8,7 @@ import {
   classifyTransferError, parseTransferResponse, extractUploadedAssetId, createValidatedUploadStore,
   readExportAsset, validateImportFile, readUtf8Text, preflightArchiveSources, sanitizeImportedDoc,
 } from '../public/transfer-checks.js'
-import { safeFilename, parseImportedNote, parseCSV, setupTransfer } from '../public/transfer.js'
+import { safeFilename, parseImportedNote, parseCSV, setupTransfer, toMarkdown, toHTML } from '../public/transfer.js'
 import { codeSpan, inlineMarkup, encodeTableCell, markdownCells } from '../public/markdown-inline.js'
 import { parseMarkdown } from '../public/rich.js'
 import { indentCodeText } from '../public/code-block.js'
@@ -1299,4 +1299,47 @@ test('real .ink round-trip rejects unreadable records before upload and fills mi
   assert.equal(restored.pages[record.id].updated, 0)
   assert.equal(row(restored, restored.dbs[db.id], 'Next').num, 46)
   assert.equal(restored.pages.p_home.blocks[1].media.asset, 'uploaded0001')
+})
+
+test('HTML, Markdown, and ZIP exports omit non-HTTP/HTTPS media and bookmark URLs', () => {
+  const doc = workspace()
+  const p = newPage('导出链接校验', null, { id: 'p_url_export' })
+  p.blocks = [
+    block('bookmark', '', { id: 'b_bm_bad', name: '无效书签', url: 'javascript:alert(1)' }),
+    block('bookmark', '', { id: 'b_bm_ok', name: '有效书签', url: 'https://example.com/docs' }),
+    block('file', '', { id: 'b_file_bad', caption: '附件A', media: { name: 'a.pdf', url: 'javascript:alert(2)' } }),
+    block('file', '', { id: 'b_file_ok', caption: '附件B', media: { name: 'b.pdf', url: 'https://example.com/b.pdf' } }),
+    block('image', '', { id: 'b_img_bad', caption: '图A', media: { name: 'a.png', url: 'data:text/html,<b>x</b>' } }),
+    block('image', '', { id: 'b_img_ok', caption: '图B', media: { name: 'b.png', url: 'https://example.com/b.png' } }),
+    block('video', '', { id: 'b_vid_bad', caption: '视频A', media: { name: 'a.mp4', url: 'vbscript:msgbox(1)' } }),
+  ]
+  doc.home = p.id
+  doc.pages[p.id] = p
+
+  const prevDoc = S.doc
+  S.doc = doc
+  try {
+    const html = toHTML(p)
+    assert.ok(!/javascript:|vbscript:|data:text\/html/i.test(html), 'HTML export must not emit disallowed URL protocols')
+    assert.ok(html.includes('href="https://example.com/docs"'))
+    assert.ok(html.includes('href="https://example.com/b.pdf"'))
+    assert.ok(html.includes('src="https://example.com/b.png"'))
+    assert.ok(html.includes('📎 附件A'))
+    assert.ok(!html.includes('alt="图A"'))
+
+    const markdown = toMarkdown(p, { doc })
+    assert.ok(!/javascript:|vbscript:|data:text\/html/i.test(markdown), 'Markdown export must not emit disallowed URL protocols')
+    assert.ok(markdown.includes('[有效书签](https://example.com/docs)'))
+    assert.ok(markdown.includes('[附件B](https://example.com/b.pdf)'))
+    assert.ok(markdown.includes('![图B](https://example.com/b.png)'))
+    assert.ok(markdown.includes('无效书签'))
+
+    const archive = exportEntries(doc, pages(doc), (page, opts) => toMarkdown(page, opts))
+    const note = archive.find((e) => e.path.endsWith('.md'))
+    assert.ok(note && typeof note.data === 'string')
+    assert.ok(!/javascript:|vbscript:|data:text\/html/i.test(note.data), 'Readable archive export must not emit disallowed URL protocols')
+    assert.ok(note.data.includes('https://example.com/b.pdf'))
+  } finally {
+    S.doc = prevDoc
+  }
 })

@@ -51,6 +51,7 @@ pub struct Site {
     pub root: PathBuf,
     pub id: String,
     pub catalog: Mutex<Option<Arc<Catalog>>>,
+    primary: Option<Arc<Site>>,
     // Keep WAL open without ever sharing an active transaction between requests.
     _anchor: Mutex<Db>,
     identity: (u64, u64),
@@ -117,6 +118,9 @@ impl Site {
         };
         // Additive, also for existing workspaces. No page or publish grants are rewritten.
         db.execute_batch(include_str!("general_access.sql"))?;
+        if !found(&db, "SELECT 1 FROM pragma_table_info('discussion') WHERE name='deleted'", [])? {
+            db.execute_batch("ALTER TABLE discussion ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")?;
+        }
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS page_updates (
                 pid TEXT NOT NULL, rev INTEGER NOT NULL, base INTEGER NOT NULL, epoch INTEGER NOT NULL,
@@ -141,6 +145,7 @@ impl Site {
             root,
             id,
             catalog: Mutex::new(None),
+            primary: None,
             _anchor: Mutex::new(db),
             identity: (info.dev(), info.ino()),
             idle: Idle::default(),
@@ -184,6 +189,26 @@ impl Site {
             limit: if self.id.is_empty() { 5 } else { 1 },
             db: Some(db),
         })
+    }
+    // Enforce bans even during child cleanup or when reading pre-upgrade
+    // grants. Unbanning an account must not reactivate its old shares.
+    pub fn check_issuer(&self, db: &Db, creator: &str, created: i64) -> Result<()> {
+        let primary;
+        let registry = if let Some(site) = &self.primary {
+            primary = site.db()?;
+            &*primary
+        } else {
+            need(self.id.is_empty())?;
+            db
+        };
+        ensure(
+            !found(registry, "SELECT 1 FROM site_bans WHERE user_id=?1
+                UNION ALL SELECT 1 FROM site_session_floors WHERE user_id=?1 AND stamp>=?2
+                UNION ALL SELECT 1 FROM site_accounts WHERE user_id=?1 AND disabled<>0",
+                params![creator, created])?,
+            410,
+            "链接或邀请已失效",
+        )
     }
     fn verify_databases(&self) -> Result<()> {
         for path in ["team.sqlite3", "files/notebook.sqlite3"] {
@@ -288,13 +313,15 @@ impl Registry {
         if !database.is_file() || database.is_symlink() {
             return Err(missing());
         }
-        let child = Arc::new(Site::open(path, w.to_owned(), false).map_err(|e| {
+        let mut child = Site::open(path, w.to_owned(), false).map_err(|e| {
             if database.is_file() {
                 e
             } else {
                 missing()
             }
-        })?);
+        })?;
+        child.primary = Some(self.primary.clone());
+        let child = Arc::new(child);
         map.insert(w.to_string(), child.clone());
         Ok(child)
     }

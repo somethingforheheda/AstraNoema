@@ -248,6 +248,10 @@ export function activeDatabase(doc:NotebookDoc|null|undefined,id:string|undefine
   const db=id&&doc?.dbs[id]
   return db&&!db.trash&&!trashed(doc,doc?.pages[db.page])?db:undefined
 }
+export function activeRelationTarget(doc:NotebookDoc,c:Pick<Column,'target'>,id:unknown):boolean{
+  const p=typeof id==='string'?doc.pages[id]:undefined
+  return !!p&&!!c.target&&p.db===c.target&&!p.template&&!trashed(doc,p)&&!!activeDatabase(doc,c.target)
+}
 export const sourceBlock=(doc:NotebookDoc,db:Database|null|undefined)=>db?doc.pages[db.page]?.blocks.find(b=>b.type==='database'&&b.db===db.id&&!b.linked):undefined
 export function allViews(doc: NotebookDoc, db:Database) {
   return Object.values(doc.pages).flatMap(p=>p.blocks.filter(b=>b.db===db.id&&b.views).flatMap(b=>b.views||[]))
@@ -1014,15 +1018,15 @@ function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false,a
         const ids=p.props[c.id]
         if(c.type!=='relation'||!Array.isArray(ids))continue
         // A deleted target was skipped. Do not point the new database back into its source.
-        const values=ids.map((id:string)=>mapping.get(id)||id)
-        p.props[c.id]=c.target&&copiedDbs.has(c.target)?values.filter(id=>doc.pages[id]?.db===c.target):values
+        const values=ids.map((id:string)=>mapping.get(id)||id).filter(id=>activeRelationTarget(doc,c,id))
+        if(values.length)p.props[c.id]=values
+        else delete p.props[c.id]
         if(!c.mirror||!c.target||p.template||!p.db||copiedDbs.has(p.db))continue
         // Copies inside the same database are new records on the reverse side too.
         const dest=doc.dbs[c.target],back=column(dest,c.mirror)
         const links=values.filter(id=>{
           const target=doc.pages[id]
-          return back?.type==='relation'&&target?.db===c.target&&!target.template&&!target.locked&&
-            !trashed(doc,target)&&!mirrorOccupied(doc,c,id,p.id)&&
+          return back?.type==='relation'&&!target.locked&&!mirrorOccupied(doc,c,id,p.id)&&
             (access?.canMirror?.(target,dest,back)??!doc.pages[dest.page]?.locked)
         })
         delete p.props[c.id]
@@ -1406,18 +1410,19 @@ export function parseCell(doc:NotebookDoc,c:Pick<Column,'type'|'target'|'options
     return reversedRange(a,b)?{start:b,end:a}:{start:a,end:b}
   }
   if(c.type==='relation'){
-    const db=c.target&&doc.dbs[c.target]
-    if(!db||db.trash)return []
+    const db=activeDatabase(doc,c.target)
+    if(!db)return []
     const names=s.split(/[,，]/).map(t=>t.trim()).filter(Boolean)
     return [...new Set(names.map(name=>db.order.find(id=>{
       const p=doc.pages[id]
-      return p&&!p.template&&(id===name||p.title===name)&&!trashed(doc,p)
+      return p&&(id===name||p.title===name)&&activeRelationTarget(doc,c,id)
     })).filter(id=>id!==undefined))]
   }
   if(c.type==='file')return []
   if(c.type==='person')return parsePersonCell(s,people||[])
   if(tagTypes.includes(c.type)){
-    const list=c.type==='multi'?[...new Set(s.split(/[,，]/).map(x=>x.trim()).filter(Boolean))]:[s]
+    const values=Array.isArray(raw)?raw.filter((x):x is string=>typeof x==='string'):s.split(/[,，]/)
+    const list=c.type==='multi'?[...new Set(values.map(x=>x.trim()).filter(Boolean))]:[s]
     if(add){
       const options=c.options??=[]
       for(const name of list)if(!options.some(o=>o.name===name))options.push({name,color:colors[(options.length+4)%colors.length]})

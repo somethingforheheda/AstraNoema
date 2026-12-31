@@ -87,13 +87,19 @@ pub fn history(s: &Scope, m: &J) -> Result<J> {
     need(!s.u.public() && s.role(pid) == FULL)?;
     if let Some(bid) = m.get("block") {
         ensure(ident(bid.s()), 422, "区块标识无效")?;
-        let mut st=db.prepare_cached("SELECT v.rev,v.data,e.stamp,u.name FROM versions v JOIN events e ON e.rev=v.rev LEFT JOIN users u ON u.id=e.uid WHERE v.id=? AND v.kind='pages' ORDER BY v.rev DESC LIMIT 24")?;
+        let mut st=db.prepare_cached("SELECT v.rev,v.data,e.stamp,u.name FROM versions v JOIN events e ON e.rev=v.rev LEFT JOIN users u ON u.id=e.uid WHERE v.id=? AND v.kind='pages' ORDER BY v.rev DESC LIMIT 25")?;
         let mut rows = st.query([pid])?;
         let mut edit = J::Null;
         let mut last = J::Null;
         let mut page_rev = 0;
         let mut left: usize = 12 << 20;
+        let mut scanned = 0;
         while let Some(r) = rows.next()? {
+            // One lookahead row distinguishes a creation from a truncated search.
+            if scanned == 24 {
+                return Ok(json!({"edit":null}));
+            }
+            scanned += 1;
             let Some(data) = r.get::<_, Option<Vec<u8>>>(1)? else {
                 return Ok(json!({"edit":edit}));
             };
@@ -117,7 +123,7 @@ pub fn history(s: &Scope, m: &J) -> Result<J> {
             }
             edit = json!({"stamp":r.get::<_,i64>(2)?,"name":r.get::<_,Option<String>>(3)?,"pageRev":page_rev});
         }
-        return Ok(json!({"edit":null}));
+        return Ok(json!({"edit":edit}));
     }
     if !m["rev"].is_null() {
         return Ok(
@@ -232,6 +238,14 @@ fn stage(s: &Scope, m: &J, strict: bool, created: &J) -> Result<(J, J, bool)> {
                     409,
                     "无法重用已删除的 ID",
                 )?;
+                if page && d["db"].yes() {
+                    let did = d["db"].s();
+                    if let Some(table) = s.cat.dbs.get(did) {
+                        if s.db_role(did) < FULL && checked_sources.insert(&table.page) {
+                            ensure(!raw(s.db, "pages", &table.page)?["locked"].yes(), 403, "页面已锁定")?;
+                        }
+                    }
+                }
                 policy |= page && d["trash"].yes();
             } else {
                 let cur = if page {

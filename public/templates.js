@@ -1,5 +1,5 @@
 // Auto-generated from web/templates.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title} from './state.js'
+import {S, change, title, canEditStructure} from './state.js'
 import {newPage, block, createDB, col, newView, row, setCell, dayKey, plusDays, trashed} from './model.js'
 import {div, span, h, btn, icon, input, modal, modalHead, closeModal, toast, L, grow, pref} from './ui.js'
 import {animateUI} from './motion.js'
@@ -275,7 +275,7 @@ function templateGallery(targetPage = null) {
   const targetId = targetPage?.id;
   const liveTarget = () => targetId ? S.doc?.pages[targetId] : null;
   const canCreateNew = () => current() && (!team || !!team.info.canCreate);
-  const canEditTarget = (page) => current() && page && (S.peekId || S.pageId) === targetId && !trashed(S.doc, page) && (!team || team.canEdit(page)) && isBlankStarterPage(page);
+  const canEditTarget = (page, tpl) => current() && page && (S.peekId || S.pageId) === targetId && (!tpl.hasDb || canEditStructure(page)) && !trashed(S.doc, page) && (!team || team.canEdit(page)) && isBlankStarterPage(page);
   let activeCat = "\u5168\u90E8";
   let activeId = TEMPLATES[0].id;
   let renderedId = "";
@@ -299,7 +299,7 @@ function templateGallery(targetPage = null) {
         toast(L("\u76EE\u6807\u9875\u9762\u5DF2\u79FB\u9664\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00", "Target page is no longer available"));
         return;
       }
-      if (!canEditTarget(live)) return toast(L("\u9875\u9762\u5185\u5BB9\u6216\u7F16\u8F91\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6A21\u677F\u4E2D\u5FC3", "Page contents or access changed. Reopen Templates."));
+      if (!canEditTarget(live, tpl)) return toast(L("\u9875\u9762\u5185\u5BB9\u6216\u7F16\u8F91\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6A21\u677F\u4E2D\u5FC3", "Page contents or access changed. Reopen Templates."));
       closeModal();
       let applied = false;
       change(L("\u5E94\u7528\u6A21\u677F \xB7 ", "Apply template \xB7 ") + L(tpl.name, tpl.nameEn), () => {
@@ -333,7 +333,7 @@ function templateGallery(targetPage = null) {
     const allowCreate = canCreateNew();
     if (targetId) {
       const live = liveTarget();
-      const allowEdit = canEditTarget(live);
+      const allowEdit = canEditTarget(live, tpl);
       if (allowCreate) actions.push(btn("plus", L("\u521B\u5EFA\u4E3A\u65B0\u9875\u9762", "Create as new page"), () => useTemplate(false), "btn border"));
       const applyBtn = btn("sparkles", L("\u5E94\u7528\u5230\u5F53\u524D\u9875\u9762", "Apply to current page"), () => useTemplate(true), "btn primary");
       if (!allowEdit) applyBtn.disabled = true;
@@ -364,6 +364,7 @@ function templateGallery(targetPage = null) {
         div("tpl-preview-body", items)
       ),
       grow(),
+      targetId && tpl.hasDb && !canEditStructure(liveTarget()) ? div("tpl-preview-desc", L("\u6B64\u6A21\u677F\u542B\u6570\u636E\u5E93\uFF0C\u9700\u8981\u9875\u9762\u7ED3\u6784\u7F16\u8F91\u6743\u9650\u3002", "This template includes a database and requires permission to edit page structure.")) : null,
       div("tpl-preview-foot", actions)
     );
     if (renderedId && renderedId !== tpl.id) {

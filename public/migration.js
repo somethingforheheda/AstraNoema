@@ -1,5 +1,5 @@
 // Auto-generated from web/migration.ts by ops/web-build.ts. Do not edit directly.
-import {workspace, newPage, block, createDB, col, row, delimited, inferType, normalizeDateText, parseCell, setCell, escapeText, validateDoc, uid, newView, colors, importedCaption, trashed, markdownFence} from './model.js'
+import {workspace, newPage, block, createDB, col, row, delimited, inferType, normalizeDateText, parseCell, setCell, escapeText, validateDoc, uid, newView, colors, importedCaption, trashed, markdownFence, safeURL} from './model.js'
 import {filePath, textCRC32} from './archive.js'
 const directory = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const base = (path) => path.split("/").at(-1) ?? "";
@@ -992,7 +992,7 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
     return path;
   }
   function mediaPath(m, from) {
-    if (m.url) return m.url;
+    if (m.url) return safeURL(m.url);
     if (!m.asset) return "";
     let target = assets.get(m.asset);
     if (!target) {

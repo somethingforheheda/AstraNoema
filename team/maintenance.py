@@ -96,6 +96,7 @@ def _copy_workspace(src, dst, restore, vault):
         contextlib.closing(sqlite3.connect(dst / "team.sqlite3")) as db,
     ):
         old.backup(db)
+        db.execute("PRAGMA foreign_keys=ON")
         need(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "备份完整性检查失败", 422)
         # In-flight capabilities are not portable between instances.
         for name in (
@@ -109,8 +110,14 @@ def _copy_workspace(src, dst, restore, vault):
             "receipts",
         ):
             db.execute("DELETE FROM " + name)
-        for name in ("web_links","oauth_clients","oauth_codes","oauth_requests","oauth_tokens","mcp_grants","mcp_actions","mcp_uploads"):
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(name,)).fetchone():
+        # Optional on older installations. Explicitly remove orphaned offers
+        # too, so copies made before cascading was enabled can be restored.
+        for name in (
+            "ai_chat_offers", "ai_page_consent", "ai_chat_consent", "web_links",
+            "oauth_clients", "oauth_codes", "oauth_requests", "oauth_tokens",
+            "mcp_grants", "mcp_actions", "mcp_uploads",
+        ):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
                 db.execute("DELETE FROM " + name)
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_runs'").fetchone():
             db.execute(
@@ -126,6 +133,7 @@ def _copy_workspace(src, dst, restore, vault):
             "UPDATE jobs SET status='failed',info='备份中未完成，恢复后需要手动重试' WHERE status IN ('queued','running')"
         )
         db.execute("UPDATE meta SET v=CAST(v AS INTEGER)+1 WHERE k='access'")
+        need(db.execute("PRAGMA foreign_key_check").fetchone() is None, "备份外键检查失败", 422)
         db.commit()
         doc = dict(schema=1)
         for kind in ("pages", "dbs"):

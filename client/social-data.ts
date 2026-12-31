@@ -15,6 +15,8 @@ export type DiscussionEntry = {
   created: number
   parent?: string | null
   resolved: Flag
+  deleted?: Flag
+  finalized?: boolean
   published: boolean
   bid?: string | null
   quote?: string | null
@@ -47,6 +49,7 @@ const count = (v: unknown): v is number => typeof v === 'number' && Number.isSaf
 function entry(v: unknown): v is DiscussionEntry {
   if (!record(v) || !text(v.id) || !text(v.author) || !text(v.name) || !text(v.body) ||
       !count(v.created) || !flag(v.resolved) || typeof v.published !== 'boolean' ||
+      (v.deleted !== undefined && !flag(v.deleted)) || (v.finalized !== undefined && typeof v.finalized !== 'boolean') ||
       !optional(v.parent) || !optional(v.portrait) || !optional(v.bid) || !optional(v.quote) ||
       (v.offset != null && !count(v.offset))) return false
   const { proposal, reactions } = v

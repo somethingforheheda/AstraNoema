@@ -221,6 +221,13 @@ pub fn api(app: &App, r: &Route, h: &HeaderMap, m: J) -> Result<Response> {
     let mut res = tx(&mut db, !read(cmd) && cmd != "workspace-delete", |db| {
         let u = who(cfg, reg, r, h, db)?;
         need(!u.sid.starts_with("api:") && (!u.public() || public_cmd(cmd)))?;
+        if matches!(
+            cmd,
+            "api-create" | "api-list" | "api-delete" | "mcp-connections" | "mcp-options"
+                | "mcp-restrict" | "mcp-disconnect" | "mcp-review" | "oauth-info" | "oauth-decide"
+        ) {
+            ensure(r.primary(), 403, "请在主工作空间管理 API 和 MCP 连接")?;
+        }
         let s = Scope::new(&site, db, u)?;
         let u = &s.u;
         let data = match cmd {

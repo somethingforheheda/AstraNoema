@@ -115,6 +115,10 @@ def test_block_last_edit_ignores_later_changes_to_the_page(server):
     pid = state["doc"]["home"]
     page = state["doc"]["pages"][pid]
     block = page["blocks"][0]
+    initial = post(owner, "history", page=pid, latest=True)["history"][0]
+    untouched = page["blocks"][1]["id"]
+    first = post(owner, "history", page=pid, block=untouched)["edit"]
+    assert first["stamp"] == initial["stamp"] and first["name"] == initial["name"]
     block["html"] = "Block edit"
     state = commit(owner, state, {pid: page})
     latest = post(owner, "history", page=pid, latest=True)["history"][0]
@@ -128,6 +132,9 @@ def test_block_last_edit_ignores_later_changes_to_the_page(server):
         "pageRev": state["versions"]["pages"][pid],
     }
     assert post(owner, "history", page=pid, block="not-present")["edit"] is None
+    assert post(owner, "history", page=pid, block=untouched)["edit"] == dict(
+        first, pageRev=state["versions"]["pages"][pid]
+    )
     guest = add(app, owner, "block-reviewer", "guest", pid, 2)
     post(guest, "history", 403, page=pid, block=block["id"])
 
@@ -470,6 +477,12 @@ def test_iter9_comment_mentions_boundaries_delete_cleanup_and_pageless_agent_inb
     cid = post(alice, "comment", page=pid, block=bid, quote=q, body="批注 @Al")["id"]
     post(al, "comment", page=pid, parent=cid, body="收到")
     post(alice, "delete-comment", page=pid, id=cid)
+    root = next(i for i in post(alice, "discussion", page=pid)["items"] if i["id"] == cid)
+    assert root["deleted"] and root["resolved"] and not root["quote"]
+    post(alice, "edit-comment", 409, page=pid, id=cid, body="again @Al")
+    post(alice, "delete-comment", 409, page=pid, id=cid)
+    post(alice, "resolve", 409, page=pid, id=cid, done=False)
+    post(al, "comment", 409, page=pid, parent=cid, body="reply")
     with site.db() as db:
         assert db.execute("SELECT COUNT(*) FROM anchors WHERE cid=?", (cid,)).fetchone()[0] == 0
     post(c, "delete-comment", page=pid, id=cid)
@@ -800,3 +813,85 @@ def test_removing_shared_child_block_keeps_database_access_via_inherited_role(se
     after = post(peer, "sync")
     assert after["dbRoles"].get(did) == 1 and rid in after["doc"]["pages"]
     assert after["doc"]["pages"][gid]["blocks"] == gamma["blocks"]
+
+
+def test_page_matches_folds_the_query_and_preserves_utf16_offsets(server):
+    _, client, _ = server
+    state = post(client, "sync")
+    pid = state["doc"]["home"]
+    page = state["doc"]["pages"][pid]
+    page["blocks"][0]["html"] = "🌿 这里 AlphaProtocol BugFixToken"
+    commit(client, state, {pid: page})
+    state = post(client, "sync")
+    for term in ("AlphaProtocol", "ALPHAPROTOCOL", "alphaprotocol"):
+        matches = post(client, "page-matches", query=term, user=state["user"]["id"], workspace="",
+                       access=state["access"], pages={pid: state["versions"]["pages"][pid]})["matches"]
+        assert matches[pid]["at"] == 6
+        assert matches[pid]["block"] == page["blocks"][0]["id"]
+
+
+def test_page_watch_respects_owner_choice_and_muted_replies_and_edits(server):
+    app, owner, _ = server
+    pid = post(owner, "sync")["doc"]["home"]
+    post(owner, "profile", name="Alice")
+    writer = add(app, owner, "writer", "guest", pid, 2)
+    assert post(owner, "discussion", page=pid)["watch"] == "comments"
+    assert post(writer, "discussion", page=pid)["watch"] == "mentions"
+    post(writer, "comment", page=pid, body="default")
+    post(owner, "watch", page=pid, mode="mentions")
+    post(writer, "comment", page=pid, body="normal")
+    post(writer, "comment", page=pid, body="@Alice hello")
+    root = post(owner, "comment", page=pid, body="question")["id"]
+    post(writer, "comment", page=pid, parent=root, body="answer")
+    assert sorted(i["kind"] for i in post(owner, "feed")["inbox"]) == ["comment", "mention", "reply"]
+    post(writer, "watch", page=pid, mode="off")
+    before = post(writer, "feed")["inbox"]
+    post(owner, "comment", page=pid, parent=root, body="second answer")
+    post(owner, "comment", page=pid, body="@writer muted")
+    post(owner, "edit-comment", page=pid, id=root, body="@writer edited")
+    assert post(writer, "feed")["inbox"] == before
+
+
+def test_suggestion_closure_lock_and_trash_states(server):
+    app, owner, _ = server
+    state = post(owner, "sync")
+    pid = state["doc"]["home"]
+    block = state["doc"]["pages"][pid]["blocks"][0]
+    writer = add(app, owner, "writer", "guest", pid, 2)
+    editor = add(app, owner, "editor", "guest", pid, 4)
+
+    def suggestion(word):
+        return post(writer, "comment", page=pid, block=block["id"], quote="第一条",
+                    replacement=word, body="suggest")["id"]
+
+    closed = suggestion("alternate")
+    post(writer, "resolve", page=pid, id=closed, done=True)
+    for accept in [True, False]:
+        post(owner, "review", 409, page=pid, id=closed, accept=accept)
+    post(writer, "resolve", page=pid, id=closed, done=False)
+    post(owner, "review", page=pid, id=closed, accept=False)
+    post(writer, "resolve", 409, page=pid, id=closed, done=False)
+
+    pending = suggestion("updated")
+    current = post(owner, "sync")
+    page = current["doc"]["pages"][pid]
+    commit(owner, current, {pid: dict(page, locked=True)})
+    for client in (owner, editor):
+        post(client, "resolve", 403, page=pid, id=pending, done=True)
+        for accept in (False, True):
+            post(client, "review", 403, page=pid, id=pending, accept=accept)
+    post(writer, "resolve", page=pid, id=pending, done=True)
+    post(writer, "resolve", page=pid, id=pending, done=False)
+    current = post(owner, "sync")
+    commit(owner, current, {pid: dict(page, locked=False, trash=123)})
+    for action, payload in [
+        ("comment", {"body": "deleted"}), ("review", {"id": pending, "accept": True}),
+        ("resolve", {"id": pending}), ("watch", {"mode": "all"}),
+        ("reminder", {"text": "later", "due": 2000000000000}), ("reaction", {"id": pending, "emoji": "👍"}),
+    ]:
+        post(owner, action, 403, page=pid, **payload)
+    current = post(owner, "sync")
+    assert current["doc"]["pages"][pid]["blocks"][0]["html"] == block["html"]
+    commit(owner, current, {pid: page})
+    post(owner, "review", page=pid, id=pending, accept=True)
+    post(writer, "resolve", 409, page=pid, id=pending, done=False)

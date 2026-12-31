@@ -1,4 +1,4 @@
-import { S, title, change, editing } from '../public/state.js'
+import { S, title, change, editing, canEditStructure } from '../public/state.js'
 import { availableDatabase, availableSource } from './ai-sources'
 import { type Option, h, icon, div, span, grow, btn, item, input, toast, fail, closeModal, stop, isComposingInput } from '../public/ui.js'
 import { parseCell, setCell, empty, display, column, readOnly, same, clone, type ModelColumn, type ModelDatabase } from '../public/model.js'
@@ -39,7 +39,7 @@ import {
 } from './inline'
 
 function build(p?: Page) {
-  if (p && (!availableSource(p) || !S.team.canEdit(p))) return toast('当前页面不可用于此操作')
+  if (p && (!availableSource(p) || !S.team.canEdit(p) || !canEditStructure(p))) return toast('当前页面不可用于此操作')
   return chat(undefined, {
     prompt: p ? '请在当前页面创建一个数据库，包含' : '请创建一个独立的数据库，包含',
     pages: p ? [p.id] : [],

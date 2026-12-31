@@ -1,6 +1,6 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, viewOwner, afterPageSave} from './state.js'
-import {assignablePerson, personMatcher, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, mirrorOccupied, renameOption, removeColumn, reconcileViewColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
+import {activeDatabase, activeRelationTarget, assignablePerson, personMatcher, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, mirrorOccupied, renameOption, removeColumn, reconcileViewColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {clockPart, reversedRange} from './calendar-range.js'
@@ -293,7 +293,8 @@ function canEditMirror(doc, c, id) {
 }
 function canSetRelation(doc, c, record, value2) {
   if (c.type !== "relation") return true;
-  if (c.single && Array.isArray(value2) && value2.length > 1) return false;
+  if (Array.isArray(value2) && (c.single && value2.length > 1 || value2.some((id) => !activeRelationTarget(doc, c, id)))) return false;
+  if (!Array.isArray(value2) && !empty(value2)) return false;
   if (!c.mirror || record?.template) return true;
   if (!canEditMirror(doc, c)) return false;
   const prev = record?.props[c.id], after = new Set(Array.isArray(value2) ? value2 : []);
@@ -1503,23 +1504,23 @@ function propertyWriter(ctx, c) {
   };
 }
 function rollupSettings(ctx, c, again, update) {
-  const rels = ctx.db.columns.filter((x) => x.type === "relation" && x.target);
-  const target = column(ctx.db, c.rel)?.target;
-  const dest = target ? S.doc?.dbs[target] : void 0;
-  if (!rels.length) return note(L("\u8BF7\u5148\u6DFB\u52A0\u5E76\u914D\u7F6E\u4E00\u4E2A\u300C\u5173\u8054\u300D\u5C5E\u6027\u3002", "Create a relation first."));
+  const rels = ctx.db.columns.filter((x) => x.type === "relation" && activeDatabase(S.doc, x.target));
+  const dest = activeDatabase(S.doc, rels.find((x) => x.id === c.rel)?.target);
+  const unavailable = c.rel && !dest ? note(L("\u539F\u5173\u8054\u4E0D\u53EF\u7528\uFF0C\u8BF7\u9009\u62E9\u5176\u4ED6\u5173\u8054\u3002", "Previous relation unavailable. Choose another relation.")) : null;
+  if (!rels.length) return unavailable || note(L("\u8BF7\u5148\u6DFB\u52A0\u5E76\u914D\u7F6E\u4E00\u4E2A\u300C\u5173\u8054\u300D\u5C5E\u6027\u3002", "Create a relation first."));
   const prop = column(dest, c.prop);
   const targets = new Map(rels.map((r) => [r.id, r.target]));
   const inputs = new Map(dest?.columns.map((p) => [p.id, { type: p.type, name: p.name }]));
   const available = (db, rel, key) => {
     if (!rel) return !key;
     const link = column(db, rel);
-    const other = link?.target && S.doc?.dbs[link.target];
-    if (!other || other.trash || link?.type !== "relation" || link.target !== targets.get(rel)) return false;
+    const other = activeDatabase(S.doc, link?.target);
+    if (!other || link?.type !== "relation" || link.target !== targets.get(rel)) return false;
     if (!key) return true;
     const prior = inputs.get(key), now = column(other, key);
     return !!prior && !!now && prior.type === now.type && prior.name === now.name;
   };
-  return [field(L("\u5173\u8054", "Relation"), select([["", L("\u9009\u62E9\u5173\u8054", "Choose a relation"), { placeholder: true }], ...rels.map((x) => [x.id, x.name, { icon: "arrowUpRight" }])], c.rel || "", (id) => {
+  return [unavailable, field(L("\u5173\u8054", "Relation"), select([["", L("\u9009\u62E9\u5173\u8054", "Choose a relation"), { placeholder: true }], ...rels.map((x) => [x.id, x.name, { icon: "arrowUpRight" }])], dest ? c.rel || "" : "", (id) => {
     if (update({ rel: id, prop: "", aggregation: "count" }, (db) => available(db, id))) again();
   })), dest ? field(L("\u76EE\u6807\u5C5E\u6027", "Target property"), select([["", L("\u9009\u62E9\u5C5E\u6027", "Property"), { placeholder: true }], ...dest.columns.filter((x) => x !== c).map((x) => [x.id, x.name, { icon: types[x.type]?.[2] }])], c.prop || "", (id) => {
     if (update({ prop: id, aggregation: "count" }, (db) => available(db, c.rel, id))) again();

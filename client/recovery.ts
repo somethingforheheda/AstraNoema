@@ -52,6 +52,26 @@ export function draftOf(
     : { delta, versions: affected, before, rev, access, ai, at: Date.now() }
 }
 
+// Follow only newly inserted rows in this database. Stop at a server row
+// (whose current role must still allow inserts) or the database host.
+function insertParent(id: string, row: Data, db: Data, edit: PendingEdit, doc: Notebook, info: State) {
+  const pages = edit.delta.pages
+  if (!isRecord(pages) || !isStringList(db.order) || !isSafeId(db.page)) return false
+  const seen = new Set([id])
+  let parent = row.parent
+  while (parent !== db.page) {
+    if (!isSafeId(parent) || seen.has(parent)) return false
+    const current = doc.pages[parent]
+    if (current) return current.db === row.db && !current.trash && !current.template && info.roles[parent] >= 3
+    const next = pages[parent]
+    if (!isRecord(next) || next.id !== parent || next.db !== row.db || next.trash || next.template ||
+        edit.versions.pages[parent] !== 0 || !db.order.includes(parent)) return false
+    seen.add(parent)
+    parent = next.parent
+  }
+  return true
+}
+
 // A content editor may insert records even when the database schema is
 // read-only. Only replay an order/sequence change backed by these new rows.
 // Existing order, schema, version and permission checks still apply.
@@ -87,9 +107,7 @@ function insertsOnly(id: string, value: unknown, edit: PendingEdit, doc: Noteboo
     if (typeof number !== 'number' || !Number.isSafeInteger(number) || numbers.has(number)
         || number <= Number(db.seq) || number > Number(value.seq)) return false
     numbers.add(number)
-    const parent = row.parent
-    if (parent !== source.id && (typeof parent !== 'string' || doc.pages[parent]?.db !== id ||
-        doc.pages[parent].trash || !(info.roles[parent] >= 3))) return false
+    if (!insertParent(key, row, value, edit, doc, info)) return false
     for (const field of protectedFields) if (Object.hasOwn(row.props, field)) return false
   }
   return at === db.order.length
@@ -107,13 +125,14 @@ function guestCreation(kind: typeof kinds[number], id: string, value: Data, edit
     const insert = dbs[dbId]
     if (!isRecord(insert) || !isStringList(insert.order) || !insert.order.includes(id)) return 'discard'
     const db = doc.dbs[dbId]
+    if (!insertParent(id, value, insert, edit, doc, info)) return 'discard'
     if (db) {
-      const parent = isSafeId(host) ? doc.pages[host] : undefined
-      if (!parent || parent.trash || db.trash || !(info.dbRoles[dbId] >= 3) || !(info.roles[db.page] >= 3) ||
-          (parent.id !== db.page && (parent.db !== dbId || !(info.roles[parent.id] >= 3)))) return 'discard'
+      if (insert.page !== db.page || !doc.pages[db.page] || doc.pages[db.page].trash || db.trash ||
+          !(info.dbRoles[dbId] >= 3) || !(info.roles[db.page] >= 3)) return 'discard'
       return insertsOnly(dbId, insert, edit, doc, info) ? 'ready' : 'review'
     }
-    if (insert.page !== host || edit.versions.dbs[dbId] !== 0) return 'discard'
+    if (edit.versions.dbs[dbId] !== 0) return 'discard'
+    host = insert.page
   }
   const seen = new Set<string>()
   while (isSafeId(host) && !seen.has(host)) {

@@ -623,7 +623,10 @@ export class DatabaseSelectionController<Ctx extends DatabaseSelectionContext = 
     if (ctx.locked || this.host.isPublicTeam()) return
     const doc = this.host.getDoc()
     if (!doc) return
-    const removable = rows.filter((rec) => rec.db === ctx.db.id && this.host.canEditPage(rec))
+    const removable = filterTopLevelSelectedRows(
+      rows.filter((rec) => rec.db === ctx.db.id && this.host.canEditPage(rec)),
+      parent => this.host.ancestorsOf(doc, parent).map(p => p.id),
+    )
     if (!removable.length) return
     // Non-owners lose the trashed row from their projection after sync.
     const canRestore = removable.every(rec => this.host.canRestorePage(rec))

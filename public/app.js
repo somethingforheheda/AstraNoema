@@ -85,7 +85,7 @@ function validPageOrParent() {
 function route() {
   if (!sessionActive() || !S.doc) return;
   const [id, params] = location.hash.replace(/^#\/?/, "").split("?");
-  if (S.team && !S.team.public && /^ai\/[a-zA-Z0-9_-]*$/.test(id)) {
+  if (S.team && !S.team.public && S.team.aiEnabled !== false && /^ai\/[a-zA-Z0-9_-]*$/.test(id)) {
     if (!page()) navigate(currentHome(), { history: false });
     S.team.ai.chatPage(id.slice(3), true);
     return;

@@ -50,7 +50,7 @@ def _oauth_token(client, grant):
 
 
 def test_history_block_initial_edited_over_24_and_deleted(server):
-    """history(block=...) must return None for untouched initial blocks even past 24 revisions."""
+    """history(block=...) attributes initial blocks within 24 revisions and returns None once truncated."""
     app, owner, _ = server
     peer = add(app, owner, "histpeer")
     peer_id = post(peer, "me")["user"]["id"]
@@ -65,13 +65,19 @@ def test_history_block_initial_edited_over_24_and_deleted(server):
     page["blocks"] = [b_untouched, b_edited]
     pid = page["id"]
     state = commit(owner, state, {pid: page})
+    initial_latest = post(owner, "history", page=pid, latest=True)["history"][0]
 
     # Grant peer FULL access so peer can also edit and trigger multi-author attribution.
     post(owner, "grant", page=pid, target=peer_id, role=4)
 
-    # 1. Initial untouched blocks have no observed change boundary -> edit must be None.
-    assert post(owner, "history", page=pid, block=b_untouched["id"])["edit"] is None
-    assert post(owner, "history", page=pid, block=b_edited["id"])["edit"] is None
+    # 1. Initial untouched blocks attribute to the creation revision while within the 24-revision window.
+    initial_edit = {
+        "name": owner_name,
+        "stamp": initial_latest["stamp"],
+        "pageRev": state["versions"]["pages"][pid],
+    }
+    assert post(owner, "history", page=pid, block=b_untouched["id"])["edit"] == initial_edit
+    assert post(owner, "history", page=pid, block=b_edited["id"])["edit"] == initial_edit
     # Invalid block identifier -> 422.
     post(owner, "history", 422, page=pid, block="bad id!")
 
@@ -88,7 +94,11 @@ def test_history_block_initial_edited_over_24_and_deleted(server):
     owner_page["title"] = "Title Touch 1"
     state = commit(owner, state, {pid: owner_page})
 
-    assert post(owner, "history", page=pid, block=b_untouched["id"])["edit"] is None
+    assert post(owner, "history", page=pid, block=b_untouched["id"])["edit"] == {
+        "name": owner_name,
+        "stamp": initial_latest["stamp"],
+        "pageRev": state["versions"]["pages"][pid],
+    }
     assert post(owner, "history", page=pid, block=b_edited["id"])["edit"] == {
         "name": peer_name,
         "stamp": peer_latest["stamp"],

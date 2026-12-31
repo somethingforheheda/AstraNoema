@@ -11,6 +11,7 @@ pub struct Page {
     pub space: String,
     pub inherit: bool,
     pub trash: bool,
+    pub template: bool,
 }
 #[derive(Clone)]
 pub struct Table {
@@ -54,9 +55,9 @@ impl Catalog {
         // Without an index hint SQLite can choose to scan every page in
         // sidebar order just to find a single edited block.
         let mut st = db.prepare_cached(if prev.is_some(){
-            "SELECT id,owner,dbid,parent,space,inherit,trash,rev FROM pages INDEXED BY rev_page_index WHERE rev>? ORDER BY sort,rowid"
+            "SELECT id,owner,dbid,parent,space,inherit,trash,rev,COALESCE(json_extract(data,'$.template'),0) FROM pages INDEXED BY rev_page_index WHERE rev>? ORDER BY sort,rowid"
         }else{
-            "SELECT id,owner,dbid,parent,space,inherit,trash,rev FROM pages WHERE rev>? ORDER BY sort,rowid"
+            "SELECT id,owner,dbid,parent,space,inherit,trash,rev,COALESCE(json_extract(data,'$.template'),0) FROM pages WHERE rev>? ORDER BY sort,rowid"
         })?;
         let mut rows = st.query([since])?;
 
@@ -75,6 +76,7 @@ impl Catalog {
                 parent,
                 inherit: r.get(5)?,
                 trash: r.get(6)?,
+                template: r.get::<_, i64>(8)? != 0,
             };
 
             let last = r.get(7)?;
@@ -217,7 +219,13 @@ impl<'a> Scope<'a> {
             if let Some(link) = preview {
                 link
             } else {
-                one(db,"SELECT id,pid,role,children,records,uploads,general FROM access_links WHERE id=? AND expires>?",params![u.share,now()])?.ok_or_else(||err(410,"分享链接已关闭或过期"))?
+                let mut link = one(db, "SELECT id,pid,role,children,records,uploads,general,creator,created
+                    FROM access_links WHERE id=? AND expires>?", params![u.share, now()])?
+                    .ok_or_else(|| err(410, "分享链接已关闭或过期"))?;
+                site.check_issuer(db, link["creator"].s(), link["created"].n())?;
+                link.drop_key("creator");
+                link.drop_key("created");
+                link
             }
         } else {
             let mut q = db.prepare_cached("SELECT pid,subject,role FROM acl")?;

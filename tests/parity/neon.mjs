@@ -517,3 +517,133 @@ check('BUG-094: an unmatched name in trash does not block conversion to people',
   assert.equal(doc.dbs.db.columns.find(c=>c.id==='note').type,'person')
   assert.deepEqual(doc.pages.entry0.props.note,[uid])
 })
+
+check('form choices and rollup settings exclude trashed records and their containers',()=>{
+  const data=form()
+  const {dbs,pages}=data.delta
+  dbs.dest.subitems=true
+  pages.Nested=page('Nested',[block('nestedtext')],{parent:'Alpha',db:'dest',num:3})
+  dbs.dest.order.push('Nested')
+  dbs.dest.seq=3
+  pages.retired=page('retired',[source('otherblock','retireddb',[view('oldtable','table')])])
+  pages.oldrow=page('oldrow',[block('oldtext')],{parent:'retired',db:'retireddb',num:1})
+  dbs.retireddb={id:'retireddb',title:'Retired',page:'retired',order:['oldrow'],seq:1,templates:[],
+    columns:[col('title','title'),col('budget','number')]}
+  dbs.db.columns.splice(1,0,col('prior','relation',{target:'retireddb'}),
+    col('summary','rollup',{rel:'prior',prop:'budget',aggregation:'count'}))
+  // Model a saved layout whose old target host is already in the trash.
+  pages.retired.trash=Date.now()
+  pages.Alpha.trash=Date.now()
+  return data
+},async(p,_update,read)=>{
+  await p.getByRole('checkbox',{name:'Beta'}).check()
+  for(const name of ['Nested','Alpha','oldrow'])assert.equal(await p.locator('form').getByRole('checkbox',{name,exact:true}).count(),0,name)
+  await p.locator('form input[required]').fill('Valid')
+  await Promise.all([save(p),p.locator('form button[type=submit]').click()])
+  const doc=await read()
+  assert.deepEqual(doc.pages[doc.dbs.db.order[0]].props.target,['Beta'])
+  await p.getByRole('tab',{name:'table',exact:true}).click()
+  await p.locator('.head-cell[data-col=summary] .head-name').click()
+  await p.locator('#pop .item',{hasText:'编辑属性'}).first().click()
+  await p.locator('#pop').getByText(/原关联不可用/).waitFor()
+  assert.equal(await p.locator('#pop').getByText('budget').count(),0)
+  await p.locator('#pop .picker').first().click()
+  await p.getByRole('option',{name:'target',exact:true}).waitFor()
+  assert.equal(await p.getByRole('option',{name:'prior',exact:true}).count(),0)
+})
+
+test('AI-disabled workspaces hide chat routes, search, and a stored chat tab',()=>withWorkspace(async(base,browser)=>{
+  const {cookie,authenticated}=await newOwner(base)
+  const res=await fetch(base+'/api/team',{method:'POST',headers:authenticated,body:JSON.stringify({
+    action:'sidebar-save',version:0,tabs:[{id:'chat',name:'对话',shortcuts:['chat'],sections:['chats']}]
+  })})
+  assert.equal(res.status,200)
+  const p=await openPage(browser,base,cookie)
+  const requests=[],errors=[]
+  p.on('request',r=>{if(r.url().endsWith('/api/ai'))requests.push(r.url())})
+  p.on('pageerror',e=>errors.push(e.message))
+  await p.goto(base+'/#/ai/')
+  await p.locator('#sidebar .bl-customize').waitFor()
+  assert.equal(await p.locator('[data-pane="chat"],.bl-chat-page,.bl-nav-tab[aria-label="对话"]').count(),0)
+  assert.ok(!p.url().includes('#/ai/'))
+  await p.keyboard.press(mod+'+k')
+  await p.locator('.search-box').waitFor()
+  assert.equal(await p.locator('.search-ai').count(),0)
+  await p.keyboard.press('Escape')
+  await p.locator('#sidebar .bl-customize').click()
+  await p.locator('#sidebar [aria-label="添加选项卡"]').click()
+  await p.locator('#pop').getByText('新建选项卡',{exact:true}).waitFor()
+  assert.equal(await p.locator('#pop').getByText('对话',{exact:true}).count(),0)
+  assert.deepEqual(requests,[])
+  assert.deepEqual(errors,[])
+},{enableAI:false}))
+
+test('column rule exception picker hides disabled users and includes shared guests',()=>withWorkspace(async(base,browser)=>{
+  const {cookie,authenticated}=await newOwner(base)
+  async function call(headers,action,data={}){
+    const r=await fetch(base+'/api/team',{method:'POST',headers,body:JSON.stringify({action,...data})})
+    const body=await r.json()
+    assert.equal(r.status,200,action+' '+body.error)
+    return body
+  }
+  async function joinAs(invite,username,name){
+    const r=await fetch(base+'/api/team',{method:'POST',headers:{'content-type':'application/json',origin:base,'x-boundless':'1'},
+      body:JSON.stringify({action:'join',invite,username,name,password:'sample-only-local'})})
+    assert.equal(r.status,200)
+    const setCookie=r.headers.get('set-cookie').split(';')[0]
+    return {cookie:setCookie,authenticated:{'content-type':'application/json',origin:base,'x-boundless':'1',cookie:setCookie}}
+  }
+  const peerInv=await call(authenticated,'invite',{kind:'member',role:4})
+  const peer=await joinAs(peerInv.code,'member110','Member110')
+  const disabledInv=await call(authenticated,'invite',{kind:'member',role:4})
+  const disabled=await joinAs(disabledInv.code,'disabled110','Disabled110')
+  const disabledId=(await call(disabled.authenticated,'me')).user.id
+  await call(authenticated,'disable',{user:disabledId,disabled:true})
+
+  const ownerSync=await call(authenticated,'sync')
+  await call(authenticated,'commit',{since:ownerSync.rev,access:ownerSync.access,versions:ownerSync.versions,request:randomUUID(),delta:{
+    pages:{adminhost:page('adminhost',[source('admindb','admindb',[view('v1','table')])])},
+    dbs:{admindb:{id:'admindb',title:'AdminDB',page:'adminhost',order:[],seq:0,templates:[],columns:[col('title','title'),col('secret','text')]}},
+  }})
+  const peerSync=await call(peer.authenticated,'sync')
+  await call(peer.authenticated,'commit',{since:peerSync.rev,access:peerSync.access,versions:peerSync.versions,request:randomUUID(),delta:{
+    pages:{peerhost:page('peerhost',[source('peerdb','peerdb',[view('v2','table')])])},
+    dbs:{peerdb:{id:'peerdb',title:'PeerDB',page:'peerhost',order:[],seq:0,templates:[],columns:[col('title','title'),col('note','text')]}},
+  }})
+  const guestInv=await call(peer.authenticated,'invite',{kind:'guest',page:'peerhost',role:4})
+  const guest=await joinAs(guestInv.code,'guest110','Guest110')
+  const guestId=(await call(guest.authenticated,'me')).user.id
+
+  // 1) Admin opens column rules: disabled account must not appear in the exception picker.
+  const adminPage=await openPage(browser,base,cookie)
+  const errors=[]
+  adminPage.on('pageerror',e=>errors.push(e.message))
+  try{
+    await adminPage.goto(base+'/#/adminhost')
+    await waitForEditor(adminPage,'adminhost')
+    await adminPage.locator('#bar .bl-share').click()
+    await adminPage.locator('#dialog .bl-share-advanced').click()
+    await adminPage.getByRole('button',{name:/记录与属性权限/}).click()
+    await adminPage.locator('#dialog .modal button',{hasText:'添加例外…'}).click()
+    await adminPage.getByRole('option',{name:/Member110/}).waitFor()
+    assert.equal(await adminPage.getByRole('option',{name:/Disabled110/}).count(),0)
+  }finally{await adminPage.context().close()}
+
+  // 2) Non-admin DB owner opens column rules: active shared guest appears, displays real name, and saves.
+  const memberPage=await openPage(browser,base,peer.cookie)
+  memberPage.on('pageerror',e=>errors.push(e.message))
+  try{
+    await memberPage.goto(base+'/#/peerhost')
+    await waitForEditor(memberPage,'peerhost')
+    await memberPage.locator('#bar .bl-share').click()
+    await memberPage.locator('#dialog .bl-share-advanced').click()
+    await memberPage.getByRole('button',{name:/记录与属性权限/}).click()
+    await memberPage.locator('#dialog .modal button',{hasText:'添加例外…'}).click()
+    await memberPage.getByRole('option',{name:/Guest110/}).click()
+    await memberPage.locator('#dialog .modal .bl-grow',{hasText:/^Guest110$/}).waitFor()
+    await memberPage.getByRole('button',{name:'保存权限',exact:true}).click()
+    await memberPage.locator('.toast').getByText('已更新数据库权限').waitFor()
+    assert.equal((await call(peer.authenticated,'sync')).rules.peerdb.columns.note.grants[guestId],4)
+  }finally{await memberPage.context().close()}
+  assert.deepEqual(errors,[])
+},{enableAI:false}))

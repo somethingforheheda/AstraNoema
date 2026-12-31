@@ -2,7 +2,7 @@ import type {Anchor,DatabaseContext,DatabaseView,PropertyContext,RecordContext,V
 import type {Column,ColumnOption,Database,MediaRef,NotebookDoc,Page} from './types.js'
 import type {CellOrigin,ChildNodeInput,ElementProps,RectLike,UIElement} from './ui.js'
 import {S,change,title,viewOwner,afterPageSave} from './state.js'
-import {assignablePerson,personMatcher,cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,mirrorOccupied,renameOption,removeColumn,reconcileViewColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
+import {activeDatabase,activeRelationTarget,assignablePerson,personMatcher,cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,mirrorOccupied,renameOption,removeColumn,reconcileViewColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {clockPart,reversedRange} from './calendar-range.js'
@@ -338,7 +338,8 @@ export function canEditMirror(doc:NotebookDoc,c:Column,id?:string){
 }
 export function canSetRelation(doc:NotebookDoc,c:Column,record:Page|undefined,value:unknown){
   if(c.type!=='relation')return true
-  if(c.single&&Array.isArray(value)&&value.length>1)return false
+  if(Array.isArray(value)&&((c.single&&value.length>1)||value.some(id=>!activeRelationTarget(doc,c,id))))return false
+  if(!Array.isArray(value)&&!empty(value))return false
   if(!c.mirror||record?.template)return true
   if(!canEditMirror(doc,c))return false
   const prev=record?.props[c.id],after=new Set<string>(Array.isArray(value)?value:[])
@@ -1327,23 +1328,23 @@ function propertyWriter(ctx:PropertyContext,c:Column){
   }
 }
 function rollupSettings(ctx:PropertyContext,c:Column,again:()=>void,update:ReturnType<typeof propertyWriter>){
-  const rels=ctx.db.columns.filter(x=>x.type==='relation'&&x.target)
-  const target=column(ctx.db,c.rel)?.target
-  const dest=target?S.doc?.dbs[target]:undefined
-  if(!rels.length)return note(L('请先添加并配置一个「关联」属性。','Create a relation first.'))
+  const rels=ctx.db.columns.filter(x=>x.type==='relation'&&activeDatabase(S.doc,x.target))
+  const dest=activeDatabase(S.doc,rels.find(x=>x.id===c.rel)?.target)
+  const unavailable=c.rel&&!dest?note(L('原关联不可用，请选择其他关联。','Previous relation unavailable. Choose another relation.')):null
+  if(!rels.length)return unavailable||note(L('请先添加并配置一个「关联」属性。','Create a relation first.'))
   const prop=column(dest,c.prop)
   const targets=new Map(rels.map(r=>[r.id,r.target]))
   const inputs=new Map(dest?.columns.map(p=>[p.id,{type:p.type,name:p.name}]))
   const available=(db:Database,rel?:string,key?:string)=>{
     if(!rel)return !key
     const link=column(db,rel)
-    const other=link?.target&&S.doc?.dbs[link.target]
-    if(!other||other.trash||link?.type!=='relation'||link.target!==targets.get(rel))return false
+    const other=activeDatabase(S.doc,link?.target)
+    if(!other||link?.type!=='relation'||link.target!==targets.get(rel))return false
     if(!key)return true
     const prior=inputs.get(key),now=column(other,key)
     return !!prior&&!!now&&prior.type===now.type&&prior.name===now.name
   }
-  return [field(L('关联','Relation'),select([['',L('选择关联','Choose a relation'),{placeholder:true}],...rels.map(x=>[x.id,x.name,{icon:'arrowUpRight'}])],c.rel||'',(id:string)=>{
+  return [unavailable,field(L('关联','Relation'),select([['',L('选择关联','Choose a relation'),{placeholder:true}],...rels.map(x=>[x.id,x.name,{icon:'arrowUpRight'}])],dest?c.rel||'':'',(id:string)=>{
     if(update({rel:id,prop:'',aggregation:'count'},db=>available(db,id)))again()
   })),dest?field(L('目标属性','Target property'),select([['',L('选择属性','Property'),{placeholder:true}],...dest.columns.filter(x=>x!==c).map(x=>[x.id,x.name,{icon:types[x.type as keyof typeof types]?.[2]}])],c.prop||'',(id:string)=>{
     if(update({prop:id,aggregation:'count'},db=>available(db,c.rel,id)))again()

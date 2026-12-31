@@ -41,7 +41,8 @@ fn limits(db: &Db, owner: &str) -> Result<(u64, u64)> {
     }
     if !found(
         db,
-        "SELECT 1 FROM site_accounts WHERE user_id=? AND home_workspace<>''",
+        "SELECT 1 FROM site_accounts WHERE user_id=?1 AND home_workspace<>''
+         UNION ALL SELECT 1 FROM site_local_accounts WHERE user_id=?1",
         [owner],
     )? {
         return Ok((0, 0));

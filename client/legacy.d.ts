@@ -5,6 +5,7 @@ declare module '*/public/media-preload.js' {
   export function setMediaPreloadGate(allowed: () => boolean): void
 }
 declare module '*/public/state.js' {
+  export function canEditStructure(page?: Page | null): boolean
   export function sessionOwner(): () => boolean
   export function viewOwner(): () => boolean
   type Page = import('./net').Page

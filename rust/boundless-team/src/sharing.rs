@@ -340,8 +340,9 @@ fn settings(s: &Scope, pid: &str) -> Result<J> {
     let mut edits = vec![];
     for p in all(db,"SELECT id,name,kind,json_extract(prefs,'$.portrait') AS portrait FROM users WHERE disabled=0 AND kind!='anonymous'",[])?{
  let id=p["id"].s();let pending=requests.iter().any(|r|r==id);
- if pending&&s.for_user(account(db,id)?)?.role(pid)>0{edits.push(id.to_owned());}
- if grants.get(id).is_some()||pending||id==row.owner||p["kind"]!="guest"{people.push(p);}
+ let access=if pending||p["kind"]=="guest"&&grants.get(id).is_none(){s.for_user(account(db,id)?)?.role(pid)}else{0};
+ if pending&&access>0{edits.push(id.to_owned());}
+ if grants.get(id).is_some()||pending||id==row.owner||p["kind"]!="guest"||access>0{people.push(p);}
  }
     Ok(
         json!({"grants":grants,"why":describe(s,pid)?,"paths":public_paths(s,pid)?,"hasInvites":found(db,"SELECT 1 FROM invites WHERE pid=? AND expires>?",params![pid,now()])?,
@@ -446,6 +447,9 @@ fn set_rules(s: &Scope, pid: &str, m: &J) -> Result<()> {
                 || ident(field) && cols.get(field).is_some_and(|c| c["type"] == "person"),
         )?;
     }
+    let prev = one(s.db, "SELECT data FROM rules WHERE dbid=?", [did])?
+        .map(|row| parse(row["data"].s()))
+        .transpose()?;
     let mut clean = json!({"person":if field.is_empty(){J::Null}else{J::from(field)},"onlyAssigned":r["onlyAssigned"].yes(),"assigned":level(r.get("assigned").unwrap_or(&J::from(CONTENT)),EDIT)?,"columns":{}});
     for (k, spec) in r["columns"].entries() {
         need(
@@ -456,9 +460,20 @@ fn set_rules(s: &Scope, pid: &str, m: &J) -> Result<()> {
         )?;
         let mut grants = json!({});
         for (t, v) in spec["grants"].entries() {
-            if ident(t) {
-                grants[t] = level(v, EDIT)?.into();
+            need(ident(t))?;
+            let role = level(v, EDIT)?;
+            let unchanged = prev
+                .as_ref()
+                .and_then(|old| old["columns"][k]["grants"].get(t))
+                .is_some_and(|old| old == role);
+            if !unchanged {
+                need(found(
+                    s.db,
+                    "SELECT 1 FROM users WHERE id=? AND disabled=0 AND kind!='anonymous' UNION ALL SELECT 1 FROM spaces WHERE id=?",
+                    [t, t],
+                )?)?;
             }
+            grants[t] = role.into();
         }
         let default = level(&spec["default"], EDIT)?;
         if default != EDIT || !grants.entries().is_empty() {
@@ -602,7 +617,17 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
         }
         "link" | "web-link" => publish(s, pid, m, cmd == "web-link")?,
         "transfer" => {
-            need(row.owner == u.id && target != u.id && sharing_target(db, target)?.member())?;
+            need(row.owner == u.id && target != u.id)?;
+            let recipient = sharing_target(db, target)?;
+            need(recipient.member())?;
+            if !row.parent.is_empty() {
+                let other = s.for_user(recipient)?;
+                ensure(
+                    !other.hidden(&row.parent) && other.role(&row.parent) >= EDIT,
+                    422,
+                    "接收人需要父页面的编辑权限，请先授权或将此页移到顶层",
+                )?;
+            }
             // Include database records, but never transfer another author's pages.
             let owned = db
                 .prepare(
@@ -618,6 +643,7 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for item in owned {
                 db.execute("UPDATE pages SET owner=? WHERE id=?", [target, &item])?;
+                db.execute("DELETE FROM invites WHERE pid=?", [&item])?;
                 db.execute("DELETE FROM acl WHERE pid=? AND subject=?", [&item, target])?;
                 db.execute("DELETE FROM requests WHERE pid=? AND user=?", [&item, target])?;
                 db.execute(

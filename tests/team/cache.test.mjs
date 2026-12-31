@@ -277,3 +277,29 @@ test('BUG-092: nested guest drafts and inline databases must trace back to a cur
   inline.dbs.inline.page='missing'
   assert.equal(check(inline),'discard')
 })
+
+test('offline guest insert chains can include new parent rows in shared and new inline databases', () => {
+  const {pages, versions}=state()
+  const db={id:'tasks',page:'a',subitems:true,seq:0,order:[]}
+  const doc={pages,dbs:{tasks:db},name:'Home',favorites:[],home:'a'}
+  const info={...user,roles:{a:3},dbRoles:{tasks:3},canCreate:false,schemaLocked:{tasks:true},records:{}}
+  const delta={pages:{
+    third:{id:'third',parent:'second',db:'tasks',num:3,props:{}},
+    first:{id:'first',parent:'a',db:'tasks',num:1,props:{}},
+    second:{id:'second',parent:'first',db:'tasks',num:2,props:{}}
+  },dbs:{tasks:{...db,seq:3,order:['first','second','third']}}}
+  const check=(batch,base=doc,actor=info)=>{
+    const tags=base.dbs.tasks?versions:{...versions,dbs:{}}
+    return planDraft(draftOf(batch,base,tags,4,7,false),base,tags,actor,4,7)
+  }
+  assert.deepEqual(check(delta),{status:'ready',delta})
+  for(const change of [r=>r.parent='third', r=>r.parent='missing', r=>r.db='elsewhere',
+    r=>r.trash=123, r=>r.template=true]) {
+    const invalid=structuredClone(delta)
+    change(invalid.pages.first)
+    assert.equal(check(invalid).status,'discard')
+  }
+  const inline={...delta,pages:{...delta.pages,a:{...pages.a,blocks:[{id:'grid',type:'database',db:'tasks'}]}}}
+  assert.equal(check(inline,{...doc,dbs:{}},{...info,roles:{a:4}}).status,'ready')
+  assert.equal(check(inline,{...doc,dbs:{}}).status,'discard')
+})

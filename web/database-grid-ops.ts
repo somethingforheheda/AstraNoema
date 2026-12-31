@@ -1,5 +1,5 @@
 import type {Column, Database, NotebookDoc, Page, TeamPerson} from './types.js'
-import {assignablePerson, empty, tagTypes} from './model.js'
+import {activeRelationTarget, assignablePerson, column, empty, tagTypes} from './model.js'
 import {EdgeAutoScroller, computeFillSeries} from './db-interact.js'
 import {computeFillDragTarget, findMountedCellElement, isCellInFillPreview, isMultiCellSelection} from './database-selection.js'
 import type {ActiveCell, CellCoord, CellRect, DatabaseSelectionContext, DatabaseSelectionController, FillDragAxis, SelectionBounds} from './database-selection.js'
@@ -318,8 +318,17 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     const plan = (rec: Page, col: Column, raw: unknown, copy: boolean): Write | undefined => {
       if (col.type === 'relation') {
         const value = copy ? raw : host.parseCellValue(doc, col, raw, {add:false})
-        if ((!empty(raw) && empty(value)) || !host.canSetRelation(doc, col, rec, value)) {
+        if ((!empty(raw) && empty(value)) || (Array.isArray(value) && value.some(id => !activeRelationTarget(doc, col, id))) ||
+            !host.canSetRelation(doc, col, rec, value)) {
           skippedLink = true
+          return
+        }
+        return {rec, col, raw:value, copy:true}
+      }
+      if (col.type === 'number') {
+        const value = typeof raw === 'number' ? raw : host.parseCellValue(doc, col, raw, {add:false})
+        if (isInvalidNumericPaste(col, String(raw ?? ''), value) || (typeof value === 'number' && !Number.isFinite(value))) {
+          skippedValue = true
           return
         }
         return {rec, col, raw:value, copy:true}
@@ -381,7 +390,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
           for (let i = 0; i < slice.count; i++) {
             const col = ctx.cols[slice.reverse ? slice.end - i : slice.start + i]
             if (!writable(col)) continue
-            const cell = plan(rec, col, filled[i], col.type === refType)
+            const cell = plan(rec, col, filled[i], col.type === refType && !tagTypes.includes(col.type))
             if (cell) yield cell
           }
         }
@@ -390,7 +399,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     const first = writes.next()
     if (first.done) {
       if (skippedLink) host.toast(host.L('关联不可编辑，已保留原值', 'Relation is not editable. Original values kept.'))
-      else if (skippedValue) host.toast(host.L('选项或日期无效，已保留原值', 'Invalid option or date. Original values kept.'))
+      else if (skippedValue) host.toast(host.L('选项、日期或数字无效，已保留原值', 'Invalid option, date or number. Original values kept.'))
       else if (skipped) host.toast(host.L('成员不可用，已保留原值', 'Person unavailable. Original values kept.'))
       return
     }
@@ -415,7 +424,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     if (!applied) return
     this.selection.syncSelectionDOM(this.host.getContext(drag.block))
     host.toast(skippedLink ? host.L('已跳过不可编辑的关联', 'Skipped read-only relations.')
-      : skippedValue ? host.L('已跳过无效选项或日期', 'Skipped invalid options or dates.')
+      : skippedValue ? host.L('已跳过无效选项、日期或数字', 'Skipped invalid options, dates or numbers.')
       : skipped ? host.L('已填充，已跳过不可用的成员', 'Filled cells. Unavailable people skipped.')
       : host.L('已填充序列', 'Filled series'), host.L('撤销', 'Undo'), () => host.undo())
   }
@@ -474,13 +483,25 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     // Plan skipped cells before expanding the schema or creating rows.
     const people = this.host.getTeamPeople()
     let skipped = 0, skippedPeople = 0, skippedLinks = 0, skippedValues = 0
-    const parse = (rec: Page | undefined, prop: Column, txt: string, write: boolean) => {
+    // Reserve single reverse cells before allocating any appended rows. A
+    // row index identifies a pending record until it receives its real ID.
+    const claimed = new Map<string, Page | number>()
+    const parse = (rec: Page | undefined, prop: Column, txt: string, write: boolean, index?: number) => {
       const raw = this.host.parseCellValue(doc, prop, txt, {people, add: write && !ctx.configLocked})
       const restricted = ctx.configLocked && tagTypes.includes(prop.type)
       const value = restricted ? allowedOption(prop, raw) : raw
       const invalid = !!txt.trim() && empty(value)
-      if (prop.type === 'relation' && (invalid || !this.host.canSetRelation(doc, prop, rec, value))) {
-        if (!write) skippedLinks++
+      if (prop.type === 'relation') {
+        const source = index ?? rec
+        const keys = prop.mirror && prop.target && column(doc.dbs[prop.target], prop.mirror)?.single && Array.isArray(value)
+          ? value.map(id => prop.mirror + ':' + id) : []
+        if (source === undefined || invalid || !this.host.canSetRelation(doc, prop, rec, value) ||
+            keys.some(key => claimed.has(key) && claimed.get(key) !== source)) {
+          if (!write) skippedLinks++
+          return undefined
+        }
+        if (!write) for (const key of keys) claimed.set(key, source)
+        return value
       } else if (invalid && prop.type === 'person') {
         if (!write) skippedPeople++
       } else if (invalid && (prop.type === 'date' || restricted)) {
@@ -490,8 +511,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       } else return value
       return undefined
     }
-    const accepts = (rec: Page | undefined, prop: Column | undefined, txt: string) =>
-      this.writable(ctx, prop) && parse(rec, prop, txt, false) !== undefined
+    const accepts = (rec: Page | undefined, prop: Column | undefined, txt: string, index?: number) =>
+      this.writable(ctx, prop) && parse(rec, prop, txt, false, index) !== undefined
     const rows = new Set<Page>()
     const append = new Set<number>()
     if (fill) {
@@ -505,7 +526,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
         let usable = false
         line.forEach((txt, j) => {
           const prop = cols[left + j]
-          if (prop ? accepts(rec, prop, txt) : !ctx.configLocked) usable = true
+          if (prop ? accepts(rec, prop, txt, i) : !ctx.configLocked) usable = true
         })
         if (!usable) return
         required = Math.max(required, left + line.length)
@@ -523,9 +544,9 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     const applied = this.host.changeRecords(
       ctx, rows,
       () => {
-        const write = (record: Page | undefined, prop: Column | undefined, txt: string): void => {
+        const write = (record: Page | undefined, prop: Column | undefined, txt: string, index?: number): void => {
           if (!record || !rows.has(record) || !this.writable(ctx, prop)) return
-          const parsed = parse(record, prop, txt, true)
+          const parsed = parse(record, prop, txt, true, index)
           if (parsed !== undefined) this.host.writeCell(doc, record, prop, parsed)
         }
         if (fill) {
@@ -547,7 +568,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
           }
           if (!record || !rows.has(record)) continue
           for (let j = 0; j < lineItems.length; j++) {
-            write(record, cols[left + j], lineItems[j])
+            write(record, cols[left + j], lineItems[j], i)
           }
         }
       },
@@ -555,7 +576,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     )
     if (!applied) return
     const message = skippedLinks
-      ? this.host.L('已粘贴可写单元格，已跳过不可编辑的关联', 'Pasted writable cells. Skipped read-only relations.')
+      ? this.host.L('已粘贴可写单元格，已跳过 ' + skippedLinks + ' 个冲突或不可编辑的关联', 'Pasted writable cells. Skipped read-only relations or conflicts (' + skippedLinks + ').')
       : skippedPeople || skippedValues
       ? this.host.L('已跳过 ' + (skippedPeople + skippedValues + skipped) + ' 个无法识别的单元格，原值不变',
           'Skipped ' + (skippedPeople + skippedValues + skipped) + ' unrecognized cells. Original values kept.')

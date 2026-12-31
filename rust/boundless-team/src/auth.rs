@@ -226,6 +226,7 @@ fn invitation(site: &Site, db: &Db, code: &J) -> Result<J> {
         params![key, now()],
     )?
     .ok_or_else(|| err(410, "邀请已使用、失效或被撤回"))?;
+    site.check_issuer(db, inv["creator"].s(), inv["created"].n())?;
     let user = account(db, inv["creator"].s())?;
     let pid = inv["pid"].s();
     if !pid.is_empty() {
@@ -480,6 +481,8 @@ pub fn authenticate(
     need(r.link.is_empty() && !h.contains_key("authorization"))?;
     let cmd = m["action"].s();
     let mut db = site.db()?;
+    let primary = Route::default();
+    let mut session_route = r;
     let session = match cmd {
         "login" => {
             let name = username(&m["username"])?;
@@ -507,18 +510,33 @@ pub fn authenticate(
             if let Some(res) = crate::site_accounts::password(cfg, reg, h, m, &u)? {
                 return Ok(res);
             }
-            let prior = verify(&db, &u.id, &m["old"])?;
+            // A child membership can have no password at all. Resolve the
+            // credential store by immutable account ID, never by login name.
+            let mut root = reg.primary.db()?;
+            let use_root = !r.primary() && found(&root, "SELECT 1 FROM users WHERE id=?", [&u.id])?;
+            let (home, store) = if use_root {
+                session_route = &primary;
+                (reg.primary.as_ref(), &mut root)
+            } else {
+                (site, &mut db)
+            };
+            let prior = verify(store, &u.id, &m["old"])?;
             let c = credentials(&m["password"])?;
-            tx(&mut db, true, |d| {
-                need(
-                    who(cfg, reg, r, h, d)?.id == u.id && creds(d, &u.id)?.as_ref() == Some(&prior),
-                )?;
+            tx(store, true, |d| {
+                let current = if use_root {
+                    let actor = crate::site_identity::identity(d, cfg, h)?;
+                    ensure(actor.is_none_or(|a| a["id"] == u.id), 409, "登录账号已切换，请重新加载")?;
+                    who(cfg, reg, r, h, &*site.db()?)?
+                } else {
+                    who(cfg, reg, r, h, d)?
+                };
+                need(current.id == u.id && current.sid == u.sid && creds(d, &u.id)?.as_ref() == Some(&prior))?;
                 d.execute(
                     "UPDATE users SET salt=?,verifier=?,scheme=? WHERE id=?",
                     params![c.0, c.1, c.2, u.id],
                 )?;
                 d.execute("DELETE FROM sessions WHERE user=?", [&u.id])?;
-                crate::workspaces::sync_account(reg, site, d, &u, "password", Some(&c))?;
+                crate::workspaces::sync_account(reg, home, d, &u, "password", Some(&c))?;
                 issue(d, &u.id, h, false, "")
             })?
         }
@@ -563,7 +581,8 @@ pub fn authenticate(
                     if !r.ws.is_empty() {
                         tx(&mut *reg.primary.db()?, true, |p| {
                             crate::site_identity::allow_join(p, &login)?;
-                            crate::site_accounts::index(p, &id, &r.ws)
+                            crate::site_accounts::index(p, &id, &r.ws)?;
+                            crate::site_accounts::index_local(p, &id, &login, display, now())
                         })?;
                     }
                 }
@@ -577,6 +596,6 @@ pub fn authenticate(
         _ => return Err(invalid()),
     };
     let mut response = Json(json!({"ok":true})).into_response();
-    set_session(&mut response, cfg, r, session)?;
+    set_session(&mut response, cfg, session_route, session)?;
     Ok(response)
 }

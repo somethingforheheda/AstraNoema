@@ -20,7 +20,7 @@ impl<'a> View<'a> {
         let mut vis = Visibility::default();
         let mut stubs = HashSet::new();
         for (pid, r) in s.cat.pages.iter() {
-            if s.role(pid) == 0 {
+            if s.role(pid) == 0 || r.template {
                 continue;
             }
             if !s.ai_ok(pid)
@@ -78,7 +78,11 @@ impl<'a> View<'a> {
     // ACL first and load only titles of links *after* inline redaction.
     fn single_page(&self, id: &str, titles: bool) -> Result<J> {
         let s = &self.scope;
-        ensure(s.role(id) > 0 && !s.hidden(id), 404, "Page not found")?;
+        ensure(
+            s.role(id) > 0 && !s.hidden(id) && !s.cat.pages.get(id).is_some_and(|r| r.template),
+            404,
+            "Page not found",
+        )?;
         let mut page = project_page(s, raw(s.db, "pages", id)?)?;
         if page["database"].yes() && !page["blocks"].yes() {
             page["locked"] = true.into();
@@ -135,13 +139,18 @@ impl<'a> View<'a> {
             return self.single_page(target, false);
         }
         let prefs = prefs(s.db, &s.u.id)?;
-        let home = if s.role(prefs["home"].s()) > 0 && !s.hidden(prefs["home"].s()) {
+        let home = if s.role(prefs["home"].s()) > 0
+            && !s.hidden(prefs["home"].s())
+            && !s.cat.pages.get(prefs["home"].s()).is_some_and(|r| r.template)
+        {
             prefs["home"].clone()
         } else {
-            json!(s.cat.pages.keys().find(|k| s.role(k) > 0 && !s.hidden(k)))
+            json!(s.cat.pages.iter().find_map(|(k, r)| {
+                (!r.template && s.role(k) > 0 && !s.hidden(k)).then_some(k)
+            }))
         };
         let favorites = map_strings(&prefs["favorites"])
-            .filter(|k| s.role(k) > 0)
+            .filter(|k| s.role(k) > 0 && !s.cat.pages.get(*k).is_some_and(|r| r.template))
             .collect::<Vec<_>>();
         let mut doc = json!({"schema":1,"pages":{},"dbs":{},"home":home,"favorites":favorites,"name":crate::workspaces::display_name(s.db,&s.site.id)?});
         for id in s.cat.pages.keys() {
@@ -259,7 +268,10 @@ impl<'a> View<'a> {
         }
         for v in all(s.db, "SELECT pid FROM refs WHERE asset=?", [id])? {
             let pid = v["pid"].s();
-            if s.role(pid) > 0 && assets(&project_page(s, raw(s.db, "pages", pid)?)?).contains(id) {
+            if s.role(pid) > 0
+                && !s.cat.pages.get(pid).is_some_and(|r| r.template)
+                && assets(&project_page(s, raw(s.db, "pages", pid)?)?).contains(id)
+            {
                 return Ok(true);
             }
         }

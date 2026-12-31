@@ -6,13 +6,15 @@ use crate::{auth::Actor, common::*, site::Site, storage_quota};
 const DIRECTORY: &str = "
 WITH ids(id) AS (
     SELECT user_id FROM site_accounts UNION SELECT id FROM users WHERE kind!='anonymous'
+    UNION SELECT user_id FROM site_local_accounts
 ), directory AS (
-    SELECT i.id, COALESCE(a.username,u.username) AS username, COALESCE(a.name,u.name) AS name,
-           COALESCE(a.created,u.created,0) AS created, COALESCE(u.kind='owner',0) AS admin,
-           COALESCE(a.home_workspace<>'',0) AS registered,
+    SELECT i.id, COALESCE(a.username,u.username,l.username) AS username, COALESCE(a.name,u.name,l.name) AS name,
+           COALESCE(a.created,u.created,l.created,0) AS created, COALESCE(u.kind='owner',0) AS admin,
+           COALESCE(a.home_workspace<>'',0) AS registered, l.user_id IS NOT NULL AS local,
            (b.user_id IS NOT NULL OR COALESCE(a.home_workspace<>'' AND a.disabled<>0,0)) AS banned
     FROM ids i LEFT JOIN users u ON u.id=i.id
     LEFT JOIN site_accounts a ON a.user_id=i.id LEFT JOIN site_bans b ON b.user_id=i.id
+    LEFT JOIN site_local_accounts l ON l.user_id=i.id
 )
 ";
 const MATCH: &str =
@@ -94,7 +96,7 @@ fn overview(primary: &Site, db: &Db, m: &J) -> Result<J> {
         let custom = !row["storage_bytes"].is_null();
         let limits = if custom {
             quota(&row)
-        } else if row["registered"].yes() {
+        } else if row["registered"].yes() || row["local"].yes() {
             defaults.clone()
         } else {
             json!({"storageBytes":0,"fileBytes":0,"workspaceLimit":0})
@@ -168,6 +170,9 @@ fn ban(db: &Db, target: &str, banned: bool) -> Result<()> {
             "INSERT OR IGNORE INTO site_bans(user_id,stamp) VALUES(?,?)",
             params![target, now()],
         )?;
+        if crate::admin::revoke_shares(db, target)? > 0 {
+            bump(db)?;
+        }
         for table in [
             "sessions",
             "oauth_codes",
@@ -231,7 +236,8 @@ pub fn handle(primary: &Site, db: &Db, u: &Actor, m: &J) -> Result<J> {
             found(
                 db,
                 "SELECT 1 FROM users WHERE id=?1 AND kind!='anonymous' UNION ALL
-             SELECT 1 FROM site_accounts WHERE user_id=?1 LIMIT 1",
+             SELECT 1 FROM site_accounts WHERE user_id=?1 UNION ALL
+             SELECT 1 FROM site_local_accounts WHERE user_id=?1 LIMIT 1",
                 [target],
             )?,
             404,

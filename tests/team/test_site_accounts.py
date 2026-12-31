@@ -328,3 +328,86 @@ def test_neon_accept_copies_only_portable_profile_and_keeps_notification_choices
     post(peer, "notify-prefs", path=path, prefs={"comments": False})
     prefs = post(peer, "me")["notifyPrefs"]
     assert not any(prefs[key] for key in ("mentions", "replies", "comments"))
+
+
+def test_primary_account_password_from_joined_and_owned_workspaces(server):
+    app, admin, site = server
+    member = add(app, admin, "shareduser")
+    uid = post(member, "me")["user"]["id"]
+    shared = post(admin, "workspace-create", name="Invited")["id"]
+    invited = "/w/" + shared
+    invite = post(admin, "invite", path=invited, kind="member")["code"]
+    action(member, "accept", uid, workspace=shared, invite=invite)
+    personal = post(member, "workspace-create", name="Owned")["url"][:-1]
+    password = PW
+    for origin in (invited, personal):
+        previous = connect(app)
+        post(previous, "login", username="shareduser", password=password)
+        post(member, "password", path=origin, old=password, password=password + "-new")
+        password += "-new"
+        for path in ("", invited, personal):
+            assert post(member, "sync", path=path)["user"]["id"] == uid
+        post(previous, "sync", 401)
+    with site.manager.resolve(shared).db() as db:
+        assert db.execute("SELECT verifier FROM users WHERE id=?", (uid,)).fetchone()[0] is None
+    post(connect(app), "login", username="shareduser", password=password)
+
+
+def test_workspace_local_registration_is_metered_without_attaching_by_username(server):
+    app, admin, _ = server
+    owner = mode(admin)["actor"]["id"]
+    quota = dict(storageBytes=1 << 20, fileBytes=2048, workspaceLimit=1)
+    action(admin, "admin-settings", owner, registration="invite", defaults=quota)
+    primary = add(app, admin, "alex")
+    prefix = post(admin, "workspace-create", name="Team")["url"][:-1]
+    code = post(admin, "invite", path=prefix, kind="member")["code"]
+    member = connect(app)
+    post(member, "join", path=prefix, invite=code, username="alex", name="Alex Local", password=PW)
+    uid = post(member, "me", path=prefix)["user"]["id"]
+    report = action(admin, "admin-overview", owner, query="alex")
+    assert report["total"] == 2
+    local = next(x for x in report["users"] if x["id"] == uid)
+    assert local["name"] == "Alex Local" and local["quota"] == quota
+    own = post(member, "workspace-create", path=prefix, name="Own")["url"][:-1]
+    post(member, "workspace-create", 422, path=prefix, name="Too many")
+    post(member, "login", path=own, username="alex", password=PW)
+    assert mode(member, own)["maxFile"] == 2048
+    action(admin, "admin-storage-audit", owner, user=uid)
+    action(admin, "admin-quota", owner, user=uid, quota=DEFAULTS)
+    action(admin, "admin-ban", owner, user=uid, banned=True)
+    for path in (prefix, own):
+        post(member, "sync", 401, path=path)
+    assert post(primary, "sync")["user"]["id"] != uid
+
+
+def test_site_ban_revokes_published_and_general_shares_and_invitations_across_workspaces(server):
+    from test_workspaces import _enable_general
+
+    app, admin, site = server
+    owner = mode(admin)["actor"]["id"]
+    author = add(app, admin, "author")
+    uid = post(author, "me")["user"]["id"]
+    prefix = post(author, "workspace-create", name="Child")["url"][:-1]
+    paths = []
+    for path in ("", prefix):
+        pid = post(author, "sync", path=path)["doc"]["home"]
+        post(author, "link", path=path, page=pid, role=4)
+        _enable_general(author, pid, path=path)
+        post(author, "invite", path=path, page=pid, kind="guest")
+        paths.append(path + "/s/" + post(author, "sharing", page=pid, path=path)["public"]["code"])
+    guest = connect(app)
+    for path in paths:
+        assert guest.get(path + "/").status_code == 200
+    post(admin, "disable", user=uid, disabled=False)
+    assert post(author, "me")["user"]["id"] == uid
+    for path in paths:
+        assert guest.get(path + "/").status_code == 200
+    action(admin, "admin-ban", owner, user=uid, banned=True)
+    for workspace in (site, site.manager.resolve(prefix[3:])):
+        with workspace.db() as db:
+            for table in ("invites", "links", "web_links"):
+                assert not db.execute("SELECT 1 FROM " + table + " WHERE creator=?", (uid,)).fetchone()
+            assert not db.execute("SELECT 1 FROM sessions WHERE share<>''").fetchone()
+    action(admin, "admin-ban", owner, user=uid, banned=False)
+    for path in paths:
+        assert guest.get(path + "/").status_code == 410

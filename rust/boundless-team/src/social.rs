@@ -62,6 +62,13 @@ pub fn notify(
     if person.is_empty() || person == sender && kind != "reminder" {
         return Ok(());
     }
+    if cid.is_some() && found(
+        db,
+        "SELECT 1 FROM watch WHERE pid=? AND user=? AND mode='off'",
+        [pid, person],
+    )? {
+        return Ok(());
+    }
     if kind=="edited"&&db.execute("UPDATE inbox SET created=? WHERE id=(SELECT id FROM inbox WHERE user=? AND sender=? AND pid=? AND kind='edited' AND seen=0 AND archived=0 AND created>? LIMIT 1)",params![now(),person,sender,pid,now()-300000])?>0{return Ok(())}
     let Some(user) = maybe::<String>(
         db,
@@ -284,6 +291,9 @@ fn discussion(s: &Scope, pid: &str) -> Result<J> {
         } else {
             J::Null
         };
+        if prop.is_object() && prop["status"] != "pending" {
+            r["finalized"] = true.into();
+        }
         prop.drop_key("before");
         if let Some(b) = b.filter(|_| r["quote"].yes()) {
             let text = text_of(b["html"].s());
@@ -385,7 +395,9 @@ fn discussion(s: &Scope, pid: &str) -> Result<J> {
         "SELECT mode FROM watch WHERE pid=? AND user=?",
         [pid, &u.id],
     )?
-    .unwrap_or_else(|| "mentions".into());
+    .unwrap_or_else(|| {
+        if s.cat.pages[pid].owner == u.id { "comments" } else { "mentions" }.into()
+    });
     Ok(json!({"items":data,"people":people(s,pid)?,"watch":watch}))
 }
 fn comment_mentions(s: &Scope, pid: &str, body: &str) -> Result<HashSet<String>> {
@@ -516,7 +528,7 @@ fn new_comment(s: &Scope, pid: &str, m: &J) -> Result<J> {
     let owner = &s.cat.pages[pid].owner;
     if !found(
         db,
-        "SELECT 1 FROM watch WHERE pid=? AND user=? AND mode='off'",
+        "SELECT 1 FROM watch WHERE pid=? AND user=?",
         [pid, owner],
     )? {
         recipients.insert(owner.clone(), kind);
@@ -549,7 +561,9 @@ fn review(s: &Scope, pid: &str, m: &J) -> Result<J> {
         "请选择 1 至 100 条建议",
     )?;
     let visible = discussion(s, pid)?;
-    let mut p = project_page(s, raw(s.db, "pages", pid)?)?;
+    let page = raw(s.db, "pages", pid)?;
+    ensure(!page["locked"].yes(), 403, "页面已锁定")?;
+    let mut p = project_page(s, page)?;
     let mut edits = HashMap::<String, Vec<_>>::new();
     for id in map_strings(&ids) {
         let item = visible["items"]
@@ -568,7 +582,7 @@ fn review(s: &Scope, pid: &str, m: &J) -> Result<J> {
         } else {
             J::Null
         };
-        ensure(prop["status"] == "pending", 409, "该建议已处理")?;
+        ensure(!c["resolved"].yes() && prop["status"] == "pending", 409, "该建议已处理或讨论已解决")?;
         let status = if m["accept"].yes() {
             ensure(
                 item["proposal"].yes()
@@ -640,7 +654,7 @@ pub fn comments(s: &Scope, cmd: &str, m: &J) -> Result<J> {
         }
         return Ok(json!({"inbox":inbox(s)?}));
     }
-    need(s.role(pid) > 0)?;
+    need(s.role(pid) > 0 && (cmd == "discussion" || !s.hidden(pid)))?;
     match cmd {
         "discussion" => return discussion(s, pid),
         "watch" => {
@@ -687,6 +701,13 @@ pub fn comments(s: &Scope, cmd: &str, m: &J) -> Result<J> {
             .iter()
             .any(|r| r["id"] == id),
     )?;
+    // A tombstone preserves other people's replies. Only a full-access
+    // moderator can subsequently remove the entire thread.
+    ensure(
+        !c["deleted"].yes() || cmd == "delete-comment" && s.role(pid) == FULL,
+        409,
+        "评论已删除",
+    )?;
     match cmd {
         "reaction" => {
             let emoji = text(&m["emoji"], 10, false)?;
@@ -729,20 +750,29 @@ pub fn comments(s: &Scope, cmd: &str, m: &J) -> Result<J> {
             need(s.role(pid) == FULL || c["author"] == u.id)?;
             if s.role(pid) != FULL && found(db, "SELECT 1 FROM discussion WHERE parent=?", [id])? {
                 db.execute(
-                    "UPDATE discussion SET body='评论已删除',quote='',proposal=NULL WHERE id=?",
+                    "UPDATE discussion SET body='评论已删除',quote='',proposal=NULL,deleted=1,resolved=1,reactions='{}' WHERE id=?",
                     [id],
                 )?;
                 db.execute("DELETE FROM anchors WHERE cid=?", [id])?;
+                db.execute("DELETE FROM inbox WHERE cid=?", [id])?;
             } else {
                 db.execute("DELETE FROM inbox WHERE cid IN (SELECT id FROM discussion WHERE id=? OR parent=?)",[id,id])?;
                 db.execute("DELETE FROM discussion WHERE id=? OR parent=?", [id, id])?;
             }
         }
         "resolve" => {
-            need(c["author"] == u.id || s.can_write(pid) && !u.public())?;
+            need(!c["parent"].yes())?;
+            if c["author"] != u.id {
+                need(s.can_write(pid) && !u.public())?;
+                ensure(!raw(db, "pages", pid)?["locked"].yes(), 403, "页面已锁定")?;
+            }
+            let done = m.get("done").is_none_or(J::yes);
+            if !done && c["proposal"].yes() {
+                ensure(parse(c["proposal"].s())?["status"] == "pending", 409, "该建议已处理")?;
+            }
             db.execute(
                 "UPDATE discussion SET resolved=? WHERE id=?",
-                params![m.get("done").is_none_or(J::yes), id],
+                params![done, id],
             )?;
         }
         _ => return Err(err(422, "不支持的操作")),

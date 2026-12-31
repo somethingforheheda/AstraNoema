@@ -23,6 +23,14 @@ def test_team_backup_is_independent_and_revokes_capabilities(server, tmp_path):
         json=dict(action="provider", base="https://studio.example/v1", secret="demo-writing", name="demo"),
     )
     assert resp.status_code == 200
+    with site.db(True) as db:
+        uid = db.execute("SELECT id FROM users LIMIT 1").fetchone()[0]
+        db.execute("INSERT INTO chats(id,user,data) VALUES ('chat',?,?)", (uid, site.seal([])))
+        db.execute("INSERT INTO plans(id,user) VALUES ('pending',?)", (uid,))
+        db.execute("INSERT INTO ai_chat_offers(plan) VALUES ('pending')")
+        db.execute("INSERT INTO ai_chat_consent VALUES (?, 'chat', 'v1')", (uid,))
+        db.execute("INSERT INTO ai_page_consent VALUES (?, 'chat', ?, 1, 'private')", (uid, pid))
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
     out = tmp_path / "backup"
     restored = tmp_path / "restored"
     assert copy_site(site.root, out)["vault_required"]
@@ -33,6 +41,18 @@ def test_team_backup_is_independent_and_revokes_capabilities(server, tmp_path):
         copy_site(out, restored, restore=True)
     assert not restored.exists()
     copy_site(out, restored, restore=True, vault=site.keyfile)
+    import sqlite3
+    import subprocess
+    from contextlib import closing
+    from native import EXE
+
+    for root in (out, restored):
+        with closing(sqlite3.connect(root / "team.sqlite3")) as copy:
+            assert not copy.execute("PRAGMA foreign_key_check").fetchall()
+            for table in ("plans", "ai_chat_offers", "ai_chat_consent", "ai_page_consent"):
+                assert not copy.execute("SELECT 1 FROM " + table).fetchone()
+            assert copy.execute("SELECT 1 FROM chats WHERE id='chat'").fetchone()
+    subprocess.run([EXE, "--verify-copy", restored], timeout=20, check=True)
     restored_site = Site(restored, origin=ORIGIN)
     with restored_site.db() as db:
         for table in ["links", "web_links", "invites", "sessions", "apikeys"]:

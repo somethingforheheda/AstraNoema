@@ -6,7 +6,7 @@ import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
 import {openCalendarImport} from './calendar-import.js'
-import {assignablePerson,cell,column,mirrorOccupied,viewDateColumn,empty,groupBy,dayKey,dayRange,plusDays,tagTypes,newView,readOnly,row,parseCell,groupValue,calculateColumn,colors,matches,moveTo,recordTree,safeURL,invalidateDB} from './model.js'
+import {activeDatabase,activeRelationTarget,assignablePerson,cell,column,mirrorOccupied,viewDateColumn,empty,groupBy,dayKey,dayRange,plusDays,tagTypes,newView,readOnly,row,parseCell,groupValue,calculateColumn,colors,matches,moveTo,recordTree,safeURL,invalidateDB} from './model.js'
 import {$,h,div,span,grow,append,btn,ib,icon,item,checkbox,pageIcon,label,input,select,line,note,pop,pos,toast,L,pref,preferences,stop} from './ui.js'
 import {canEditMirror,viewChange,viewEditor,addChartMeasure,recordChange,cellContent,editCell,monthText,labelFor,typeIcon,fileDrop,dateLabel,formatNumber} from './properties.js'
 import {mediaKind,previewNode,mediaPicker,fileList} from './media.js'
@@ -1256,12 +1256,14 @@ function formChoices(c:Column,selected:string[]=[]){
     return {items:S.team.info.people.filter((u:Person)=>!u.disabled&&u.kind!=='anonymous').map((u:Person)=>[u.id,u.name])}
   }
   if(c.type==='relation'){
-    const ids=c.target?S.doc?.dbs[c.target]?.order||[]:[]
+    const doc=S.doc,db=activeDatabase(doc,c.target)
+    if(!doc||!db)return {items:[],total:0}
+    const ids=db.order.filter(id=>activeRelationTarget(doc,c,id)&&canEditMirror(doc,c,id)&&!mirrorOccupied(doc,c,id))
     // A peer inserting a record at the top should not evict a choice just
     // because it moved past the list cap. Only keep still-accessible IDs.
     const shown=new Set(ids.slice(0,FORM_RELATION_CAP))
     for(const id of selected)if(ids.includes(id))shown.add(id)
-    const items=[...shown].map(id=>S.doc?.pages[id]).filter((p):p is Page=>!!p&&!p.trash&&p.db===c.target&&!!S.doc&&canEditMirror(S.doc,c,p.id)&&!mirrorOccupied(S.doc,c,p.id)).map(p=>[p.id,title(p)])
+    const items=[...shown].map(id=>[id,title(doc.pages[id])])
     return {items,total:ids.length}
   }
 }

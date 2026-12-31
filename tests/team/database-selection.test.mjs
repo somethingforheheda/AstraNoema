@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSelectionController } from '../../public/database-selection.js'
 import { TableGridOpsController } from '../../public/database-grid-ops.js'
-import { col, copyPage, createDB, delimited, display, newPage, row, workspace, cell, setCell, parseCell, parseDelimited, trashPage } from '../../public/model.js'
+import { ancestors, restorePage, col, copyPage, createDB, delimited, display, newPage, row, workspace, cell, setCell, parseCell, parseDelimited, trashPage } from '../../public/model.js'
 
 function fixture() {
   const doc = workspace()
@@ -33,7 +33,7 @@ function fixture() {
     return { text, disabled: false, click() { if (!this.disabled) run({}, this) } }
   }
   const host = {
-    getDoc: () => doc,
+    getDoc: () => doc, ancestorsOf: ancestors,
     getRowSelectionMap: () => chosen,
     isPublicTeam: () => false,
     isReadOnlyType: type => type === 'formula',
@@ -455,4 +455,101 @@ test('BUG-084/085: invalid dates, trashed rows and multi-target single links are
   }
   grid.pasteGrid(ctx,first,c,'B')
   assert.deepEqual(first.props[c.id],[b.id])
+})
+
+test('bulk trash applies only to selected roots, including a grandchild picked first',()=>{
+  const {ctx,selection,doc,actions}=fixture()
+  const [a,b,c]=ctx.rows
+  ctx.db.subitems=true
+  b.parent=a.id
+  c.parent=b.id
+  selection.removeRows(ctx,[c,a,b])
+  assert.deepEqual(actions.written,[a.id])
+  assert.ok(a.trash)
+  assert.equal(b.trash,undefined)
+  assert.equal(c.trash,undefined)
+  assert.equal(restorePage(doc,a),true)
+  assert.equal(ctx.rows.filter(p=>p.trash).length,0)
+})
+
+test('one-way row copies and templates keep only active records from the target database',()=>{
+  const {ctx,doc}=fixture()
+  const host=newPage('Destination')
+  doc.pages[host.id]=host
+  const db=doc.dbs[createDB(doc,host).db]
+  const target=row(doc,db,'Keep'),gone=row(doc,db,'Gone')
+  const child=row(doc,db,'Child',{},{parent:gone.id})
+  const template=row(doc,db,'Template',{},{template:true})
+  trashPage(doc,gone)
+  const c=ctx.cols[1]
+  Object.assign(c,{type:'relation',target:db.id})
+  const ids=[target.id,gone.id,child.id,template.id,ctx.rows[2].id,'missing']
+  for(const isTemplate of [false,true]){
+    const original=row(doc,ctx.db,'Source',{[c.id]:ids},{template:isTemplate})
+    assert.deepEqual(copyPage(doc,original,{template:false}).props[c.id],[target.id])
+    host.trash=Date.now()
+    assert.equal(copyPage(doc,original,{template:false}).props[c.id],undefined)
+    delete host.trash
+    db.trash=Date.now()
+    assert.equal(copyPage(doc,original,{template:false}).props[c.id],undefined)
+    delete db.trash
+    assert.deepEqual(original.props[c.id],ids)
+  }
+})
+
+test('pasting reserves single reverse links before appending records',()=>{
+  for(const start of [0,1]){
+    const {ctx,doc,grid,selection,actions}=fixture()
+    const c=ctx.cols[1]
+    const back=col('relation','Back',150,{target:ctx.db.id,mirror:c.id,single:true})
+    const db=doc.dbs[createDB(doc,ctx.p,'Projects',[col('title'),back]).db]
+    const a=row(doc,db,'A'),b=row(doc,db,'B')
+    Object.assign(c,{type:'relation',target:db.id,mirror:back.id})
+    for(const p of ctx.rows)delete p.props[c.id]
+    selection.selectionFor(ctx.b.id).selectSingle(start,1)
+    grid.pasteGrid(ctx,ctx.drawn[start],c,'A\nA\nA\nB')
+    assert.deepEqual(a.props[back.id],[ctx.drawn[start].id])
+    assert.equal(ctx.db.order.length,4)
+    assert.deepEqual(b.props[back.id],[ctx.db.order.at(-1)])
+    assert.match(actions.toast[0],/conflicts \(2\)/)
+    if(!start)assert.equal(ctx.drawn[1].props[c.id],undefined)
+  }
+})
+
+test('horizontal fill validates relation destinations, registers options and preserves invalid numbers',()=>{
+  const {ctx,grid,doc,actions}=fixture()
+  const p=ctx.drawn[0]
+  const src=ctx.cols[1], dest=col('relation','Other')
+  ctx.cols.push(dest)
+  const drag=()=>grid.applyFillDrag({block:ctx.b.id,drawn:ctx.drawn,cols:ctx.cols,axis:'horizontal',
+    source:{top:0,bottom:0,left:1,right:1},target:{top:0,bottom:0,left:1,right:3}},false)
+  Object.assign(src,{type:'relation',target:ctx.db.id})
+  dest.target=createDB(doc,ctx.p).db
+  const other=row(doc,doc.dbs[dest.target],'Existing')
+  p.props[src.id]=[ctx.rows[1].id]
+  p.props[dest.id]=[other.id]
+  drag()
+  assert.deepEqual(p.props[dest.id],[other.id])
+  assert.match(actions.toast[0],/Relation/)
+  src.type='text'
+  dest.type='number'
+  p.props[src.id]='not a number'
+  p.props[dest.id]=500
+  drag()
+  assert.equal(p.props[dest.id],500)
+  assert.equal(actions.mutations,undefined)
+  for(const type of ['select','status','multi']){
+    src.type=dest.type=type
+    src.options=[{name:'A,B'}]
+    dest.options=[{name:'B'}]
+    p.props[src.id]=type==='multi'?['A,B']:'A,B'
+    p.props[dest.id]=type==='multi'?['B']:'B'
+    ctx.configLocked=true
+    drag()
+    assert.deepEqual(p.props[dest.id],type==='multi'?['B']:'B')
+    ctx.configLocked=false
+    drag()
+    assert.deepEqual(p.props[dest.id],p.props[src.id])
+    assert.deepEqual(dest.options.map(x=>x.name),['B','A,B'])
+  }
 })

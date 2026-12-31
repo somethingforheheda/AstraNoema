@@ -64,7 +64,11 @@ fn normalize_grant(s: &Scope, spec: &J, previous: Option<&J>) -> Result<J> {
     let retained =
         |kind: &str, id: &str| keep.is_some_and(|old| map_strings(&old[kind]).any(|v| v == id));
     for p in map_strings(&grant["pages"]) {
-        ensure(retained("pages", p) || s.ai_ok(p), 403, "页面不可授权")?;
+        ensure(
+            retained("pages", p) || (s.ai_ok(p) && !s.cat.pages.get(p).is_some_and(|r| r.template)),
+            403,
+            "页面不可授权",
+        )?;
     }
     for d in map_strings(&grant["dbs"]) {
         ensure(
@@ -217,7 +221,7 @@ pub fn manage(cfg: &Config, s: &Scope, cmd: &str, m: &J) -> Result<J> {
             for k in ["pages", "dbs"] {
                 for r in all(db,&format!("SELECT id,json_extract(data,'$.title') AS title FROM {k} WHERE COALESCE(json_extract(data,'$.trash'),0)=0"),[])?{
  let id=r["id"].s();
- if if k=="pages"{s.ai_ok(id)}else{s.db_role(id)>0&&s.ai_ok(&s.cat.dbs[id].page)}{
+ if if k=="pages"{s.ai_ok(id)&&!s.cat.pages.get(id).is_some_and(|r|r.template)}else{s.db_role(id)>0&&s.ai_ok(&s.cat.dbs[id].page)}{
  items.push(json!({"id":id,"kind":k,"title":if r["title"].yes(){short(r["title"].s(),150)}else{"未命名".to_string()}}));
  }
  }

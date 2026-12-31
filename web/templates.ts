@@ -1,5 +1,5 @@
 import type {NotebookDoc,Page} from './types.js'
-import {S,change,title} from './state.js'
+import {S,change,title,canEditStructure} from './state.js'
 import {newPage,block,createDB,col,newView,row,setCell,dayKey,plusDays,trashed} from './model.js'
 import {div,span,h,btn,icon,input,modal,modalHead,closeModal,toast,L,grow,pref} from './ui.js'
 import {animateUI} from './motion.js'
@@ -295,7 +295,8 @@ export function templateGallery(targetPage:Page|null=null){
   const canCreateNew=()=>current()&&(!team||!!team.info.canCreate)
   // The starter is only offered on blank pages. A sync can replace the
   // original page, or populate it, while the gallery is open.
-  const canEditTarget=(page:Page|null|undefined)=>current()&&page&&(S.peekId||S.pageId)===targetId&&
+  const canEditTarget=(page:Page|null|undefined,tpl:PageTemplate)=>current()&&page&&(S.peekId||S.pageId)===targetId&&
+    (!tpl.hasDb||canEditStructure(page))&&
     !trashed(S.doc,page)&&(!team||team.canEdit(page))&&isBlankStarterPage(page)
   let activeCat='全部'
   let activeId=TEMPLATES[0].id
@@ -314,7 +315,7 @@ export function templateGallery(targetPage:Page|null=null){
     if(inPlace&&targetId){
       const live=liveTarget()
       if(!live||trashed(S.doc,live)){closeModal();toast(L('目标页面已移除，请重新打开','Target page is no longer available'));return}
-      if(!canEditTarget(live))return toast(L('页面内容或编辑权限已变化，请重新打开模板中心','Page contents or access changed. Reopen Templates.'))
+      if(!canEditTarget(live,tpl))return toast(L('页面内容或编辑权限已变化，请重新打开模板中心','Page contents or access changed. Reopen Templates.'))
       closeModal()
       let applied=false
       change(L('应用模板 · ','Apply template · ')+L(tpl.name,tpl.nameEn),()=>{
@@ -346,7 +347,7 @@ export function templateGallery(targetPage:Page|null=null){
     const allowCreate=canCreateNew()
     if(targetId){
       const live=liveTarget()
-      const allowEdit=canEditTarget(live)
+      const allowEdit=canEditTarget(live,tpl)
       if(allowCreate)actions.push(btn('plus',L('创建为新页面','Create as new page'),()=>useTemplate(false),'btn border'))
       const applyBtn=btn('sparkles',L('应用到当前页面','Apply to current page'),()=>useTemplate(true),'btn primary')
       if(!allowEdit)applyBtn.disabled=true
@@ -373,6 +374,8 @@ export function templateGallery(targetPage:Page|null=null){
         div('tpl-preview-body',items),
       ),
       grow(),
+      targetId&&tpl.hasDb&&!canEditStructure(liveTarget())?
+        div('tpl-preview-desc',L('此模板含数据库，需要页面结构编辑权限。','This template includes a database and requires permission to edit page structure.')):null,
       div('tpl-preview-foot',actions),
     )
     if(renderedId&&renderedId!==tpl.id){

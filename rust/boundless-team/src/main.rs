@@ -177,6 +177,7 @@ async fn run() -> Result<()> {
         )?;
     }
     let app = http::App::init(cfg, site)?;
+    site_accounts::recover_local_accounts(&app.reg)?;
     if service.is_some() {
         app.reg.prepare_children(false)?;
     }

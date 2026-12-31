@@ -514,7 +514,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
         common.append(
           button(
             L('记录与属性权限 · ', 'Record & property access · ') + dbTitle(b.db),
-            () => rules(origin, b.db),
+            () => rules(origin, b.db, origin.id === p.id ? people : undefined),
             'btn border',
             'table',
           ),
@@ -663,9 +663,22 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     },
   })
 }
-function rules(p: Page, id: string) {
+function rules(p: Page, id: string, pagePeople?: Person[]) {
+  if (!pagePeople) {
+    void send<SharingResponse>('sharing', { page: p.id })
+      .then((meta) => { if (meta && S.doc?.dbs[id]) rules(p, id, meta.people) })
+      .catch(() => { if (S.doc?.dbs[id]) rules(p, id, []) })
+    return
+  }
   const d = S.doc?.dbs[id]
   if (!d) return
+  const allPeople = new Map<string, Person>()
+  for (const u of S.team.info.people) allPeople.set(u.id, u)
+  for (const u of pagePeople) {
+    const local = allPeople.get(u.id)
+    allPeople.set(u.id, u.username ? u : { ...u, username: local?.username })
+  }
+  const activePeople = [...allPeople.values()].filter((u) => !u.disabled)
   const cfg = structuredClone(S.team.info.rules[id] ?? { person: null, columns: {}, assigned: 3, onlyAssigned: false })
   const fields = d.columns.filter((c) => c.type === 'person')
   const who = chooser(
@@ -688,7 +701,7 @@ function rules(p: Page, id: string) {
     const ex = chooser(
       [
         ['', L('添加例外…', 'Add exception…'), { placeholder: true, icon: 'person' }],
-        ...S.team.info.people.map((u: Person) => personChoice(u)),
+        ...activePeople.map((u: Person) => personChoice(u)),
       ],
       '',
       (id: string) => {
@@ -706,7 +719,7 @@ function rules(p: Page, id: string) {
       for (const [id, v] of Object.entries(rule.grants)) {
         users.append(
           row(
-            flex(window.boundlessName(id)),
+            flex(allPeople.get(id)?.name || window.boundlessName(id)),
             chooser(options, v, (value: string) => (rule.grants[id] = +value)),
             quiet(
               L('移除', 'Remove'),

@@ -62,6 +62,7 @@ export function parseImportedNote(text: unknown, filename = ''): { title: string
 }
 function saveText(name: string,text: string,type='text/plain'): void{download(new Blob([text],{type:type+';charset=utf-8'}),safeFilename(name))}
 function md(html: string,options?: MarkdownOptions): string{
+  if(!html)return ''
   const root=div('')
   root.innerHTML=cleanHTML(html)
   function render(node: Node): string{
@@ -185,11 +186,11 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
         raw=url?'['+name+']('+url+')':'['+name+']'
         break
       }
-      case 'bookmark':raw=b.url?'['+(b.name||b.url)+']('+b.url+')':(b.name||'');break
+      case 'bookmark':{const url=safeURL(b.url);raw=url?'['+(b.name||url)+']('+url+')':(b.name||'');break}
       case 'image':case 'video':case 'audio':case 'file':{
         const m=b.media
         if(m){
-          const href=options.media?options.media(m):m.url||(m.asset?(S.store?.private?location.origin+pathPrefix()+'/api/assets/'+m.asset:'attachment:'+m.asset):'')
+          const href=options.media?options.media(m):(m.url?safeURL(m.url):(m.asset?(S.store?.private?location.origin+pathPrefix()+'/api/assets/'+m.asset:'attachment:'+m.asset):''))
           if(href)raw=(b.type==='image'?'!':'')+'['+(b.caption||m.name||b.type)+']('+href+')'
         }
         break
@@ -293,7 +294,7 @@ function htmlSimpleTable(b: TransferBlock): string{
 }
 function mediaHref(m?: MediaRef|null): string{
   if(!m)return ''
-  if(m.url)return safeURL(m.url)||m.url
+  if(m.url)return safeURL(m.url)
   if(m.asset&&isAssetKey(m.asset)&&S.store?.private)return location.origin+pathPrefix()+'/api/assets/'+m.asset
   return ''
 }
@@ -656,7 +657,7 @@ function canMergeCSV({p,b,db}: CSVMergeContext): boolean{
   if(team.ended||team.paused||team.public||team.role(host)<1)return false
   const role=team.info.dbRoles[db.id]??team.role(source)
   // Content-only members get a locked page projection, yet may add records.
-  return (team.canEdit(source)||team.role(source)===3)&&role>=3&&(!db.locked||role===5)
+  return !team.info.pageLocks?.[source.id]&&(team.canEdit(source)||team.role(source)===3)&&role>=3&&(!db.locked||role===5)
 }
 function csvSchemaWritable(db?: Database | null): boolean{
   return !db||!S.team||!db.locked&&(S.team.info.dbRoles[db.id]??S.team.role(S.doc?.pages[db.page]))>=4&&

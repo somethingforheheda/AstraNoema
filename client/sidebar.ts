@@ -112,7 +112,9 @@ function sidebarSession() {
 
 function currentTabs(): Tab[] {
   sidebarSession()
-  return draft || pending || S.team.info.sidebar?.tabs || Object.values(presets).filter(tab => available(tab.id))
+  const tabs = draft || pending || S.team.info.sidebar?.tabs || Object.values(presets)
+  const visible = tabs.filter(tab => available(tab.id))
+  return visible.length ? visible : [presets.home]
 }
 function currentTab(tabs: Tab[]) {
   return tabs.find((tab) => tab.id === pref.sidebarTab) || tabs[0]
@@ -509,7 +511,7 @@ function addTab(target: HTMLElement) {
     chooseTab(next.id)
   }
   pop(target, [
-    ...Object.values(presets).filter(p => !tabs.some(tab => tab.id === p.id))
+    ...Object.values(presets).filter(p => available(p.id) && !tabs.some(tab => tab.id === p.id))
       .map(p => item(tabIcons[p.id], tabLabel(p), () => create(p))),
     item('plus', L('新建选项卡', 'New tab'), () => promptText(L('新建选项卡', 'New tab'), '', (name: string) => {
       if (name.trim()) create(defaultTab(uid(), name.trim().slice(0, 32), [], []))

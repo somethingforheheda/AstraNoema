@@ -89,6 +89,19 @@ pub fn members(reg: &Registry, s: &Scope) -> Result<J> {
  "invites":all(db,"SELECT hash AS id,kind,role,created,expires FROM invites WHERE (creator=? OR ?) AND expires>?",params![u.id,u.admin(),now()])?,
  "sessions":sessions}))
 }
+pub(crate) fn revoke_shares(db: &Db, user: &str) -> Result<usize> {
+    let mut revoked = 0;
+    for sql in [
+        "DELETE FROM invites WHERE creator=?",
+        "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE creator=?)",
+        "DELETE FROM links WHERE creator=?",
+        "DELETE FROM web_links WHERE creator=?",
+    ] {
+        revoked += db.execute(sql, [user])?;
+    }
+    Ok(revoked)
+}
+
 pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
     let u = &s.u;
     let db = s.db;
@@ -107,45 +120,28 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
             let user = maybe::<String>(db, "SELECT kind FROM users WHERE id=?", [target])?
                 .ok_or_else(denied)?;
             need(!matches!(user.as_str(), "anonymous" | "owner"))?;
-            if cmd == "disable" {
+            let revoke = if cmd == "disable" {
                 need(user != "admin" || u.kind == "owner")?;
                 let off = m["disabled"].yes();
-                db.execute(
-                    "UPDATE users SET disabled=? WHERE id=?",
-                    params![off, target],
-                )?;
-                for sql in [
-                    "DELETE FROM sessions WHERE user=?",
-                    "DELETE FROM invites WHERE creator=?",
-                    "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE creator=?)",
-                    "DELETE FROM links WHERE creator=?",
-                    "DELETE FROM web_links WHERE creator=?",
-                ] {
-                    db.execute(sql, [target])?;
-                }
+                db.execute("UPDATE users SET disabled=? WHERE id=?", params![off, target])?;
                 if off {
+                    db.execute("DELETE FROM sessions WHERE user=?", [target])?;
                     db.execute("DELETE FROM acl WHERE subject=?", [target])?;
                     db.execute("DELETE FROM requests WHERE user=?", [target])?;
-                    db.execute("DELETE FROM space_requests WHERE user=?", [target])?;
                 }
+                off
             } else {
                 let kind = m["kind"].s();
                 need(u.kind == "owner" && matches!(kind, "admin" | "member" | "guest"))?;
                 db.execute("UPDATE users SET kind=? WHERE id=?", params![kind, target])?;
                 if kind == "guest" {
-                    for sql in [
-                        "DELETE FROM membership WHERE user=?",
-                        "DELETE FROM space_requests WHERE user=?",
-                        "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE creator=?)",
-                    "DELETE FROM links WHERE creator=?",
-                    "DELETE FROM web_links WHERE creator=?",
-                        "DELETE FROM invites WHERE creator=?",
-                    ] {
-                        db.execute(sql, [target])?;
-                    }
+                    db.execute("DELETE FROM membership WHERE user=?", [target])?;
                 }
-            }
-            if cmd == "disable" || m["kind"] == "guest" {
+                kind == "guest"
+            };
+            if revoke {
+                revoke_shares(db, target)?;
+                db.execute("DELETE FROM space_requests WHERE user=?", [target])?;
                 for table in ["oauth_codes", "oauth_tokens", "mcp_grants", "apikeys"] {
                     db.execute(&format!("DELETE FROM {table} WHERE user=?"), [target])?;
                 }
@@ -217,6 +213,7 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                             )?,
                     )?;
                     db.execute("UPDATE spaces SET owner=? WHERE id=?", [target, id])?;
+                    db.execute("DELETE FROM invites WHERE team=?", [id])?;
                     db.execute(
                         "UPDATE membership SET role=? WHERE space=? AND user=?",
                         params![FULL, id, target],

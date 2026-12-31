@@ -60,6 +60,10 @@ def test_workspace_info_keeps_named_children_and_aliases_only_the_primary(server
     prefix = "/w/" + child["id"]
     named = post(owner, "sync", path=prefix)
     assert named["doc"]["name"] == named["workspace"]["name"] == legacy
+    # Only the primary workspace has matching API and MCP endpoints.
+    post(owner, "api-create", 403, path=prefix, name="No endpoint", write=False)
+    for cmd in ("api-list", "mcp-options", "mcp-connections"):
+        post(owner, cmd, 403, path=prefix)
     # The API at the site root uses the primary workspace.
     key = post(owner, "api-create", name="Synthetic reader", write=False)
     headers = {"Authorization": "Bearer " + key["token"], "X-Boundless": "1"}
