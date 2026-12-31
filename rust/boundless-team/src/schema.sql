@@ -100,6 +100,14 @@ CREATE TABLE IF NOT EXISTS ai_room_posts (
     room TEXT NOT NULL REFERENCES ai_rooms(id) ON DELETE CASCADE,
     stamp INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(room,stamp)
 );
+-- A sender can safely retry an unacknowledged post. Bot answers reference an
+-- already committed message and cannot be replayed by another member.
+CREATE TABLE IF NOT EXISTS ai_room_sends (
+    room TEXT NOT NULL, user TEXT NOT NULL, nonce TEXT NOT NULL, stamp INTEGER NOT NULL,
+    revision INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(room,user,nonce), UNIQUE(room,stamp),
+    FOREIGN KEY(room,stamp) REFERENCES ai_room_posts(room,stamp) ON DELETE CASCADE
+);
 CREATE TRIGGER IF NOT EXISTS ai_room_revoke AFTER DELETE ON ai_room_members BEGIN
     UPDATE ai_rooms SET revision=edited+1,edited=edited+1 WHERE id=OLD.room;
 END;

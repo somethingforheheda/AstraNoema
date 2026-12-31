@@ -63,7 +63,7 @@ auth-form.ts register.ts site-admin.ts site-admin.css site-data.ts storage-audit
 publish-preview.ts publish-preview.css
 asset-session.ts asset-retention.ts asset-policy.ts asset-bridge.ts asset-client.ts asset-preload.ts asset-sources.ts asset-contract.ts asset-db.ts asset-pump.ts asset-http.ts
 cache-panel.ts cache-panel-contract.ts cache-panel.css database-style.ts
-bot-rooms.ts bot-rooms.css chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
+bot-rooms.ts bot-rooms.css room-session.ts room-composer.ts room-timeline.ts chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
 sync-session.ts sync-rebase.ts teamspace-recovery.ts sync-teamspace.ts sync-merge.ts sync-transport.ts live-pool.ts live-worker.ts y-document.ts sync-history.ts
 ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts cache-access.ts indexed-db.ts team-cache.ts recovery.ts mount.ts workspace.ts page-queue.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-cache.ts search-positions.ts search-core.ts search-worker.ts search.ts
 mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts ocr-worker.ts typst-worker.ts typst-preview.ts typst-libs.d.ts pdf-libs.d.ts pdf-render.ts pdf-worker.ts pdf-evidence.ts pdf-reader.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
@@ -89,7 +89,7 @@ test_transport.py test_workspace.py test_workspaces.py native.py quota_assertion
 PARITY = """
 neon.mjs
 ime-composition.mjs markdown-shortcuts.mjs block-attributes.mjs
-calendar-range.mjs calendar-feed.mjs database-fixture.mjs database-edits.mjs picker-concurrency.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-protected-conflict-and-offline-rebase.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
+calendar-range.mjs calendar-feed.mjs database-fixture.mjs database-edits.mjs picker-concurrency.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-protected-conflict-and-offline-rebase.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs room-chat.mjs plan-review.mjs
 teamspace-create.mjs unload-last-save.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs access-paths.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py

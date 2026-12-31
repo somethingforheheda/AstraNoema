@@ -212,7 +212,7 @@ export function aiFailure(reason: unknown) {
 
 export async function stream(
   body: GenerateRequest | {
-    mode: 'room'; room: string; expected: number; prompt: string; target: string; turns: number; summarize: boolean
+    mode: 'room'; room: string; post: string; attempt: number
   },
   signal: AbortSignal,
   paint: (all: string, fresh: boolean) => void,

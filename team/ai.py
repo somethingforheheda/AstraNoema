@@ -848,6 +848,8 @@ async def endpoint(r):
     cmd = m.get("action")
     # Only Rust may resolve a proposal, undo a change or edit notebook content.
     need(cmd not in ("approve", "discard", "undo", "remove-saved-line"))
+    if cmd == "room-get" and m.get("listen") is True:
+        return JSONResponse(await bot_rooms.listen(site, r, m))
     with site.db(cmd not in ("room-get", "room-list")) as db:
         u = who(db, r)
         need(not u.public and not u.sid.startswith("api:"))

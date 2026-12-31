@@ -1,5 +1,6 @@
 """Workspace membership and append-only encrypted exchanges for optional AI rooms."""
 
+import re
 from contextlib import nullcontext
 
 from . import site_registry
@@ -52,6 +53,27 @@ def rooms(db, u):
         UNION ALL SELECT room FROM ai_room_members WHERE user=?1
     ) ORDER BY r.edited DESC"""
     return list(active_hosts(db, db.execute(listed, (u.id,))))
+
+
+def previews(site, db, rooms, known):
+    """Opt-in inbox snippets. Never attach discussion text to settings or invitations."""
+    need(isinstance(known, dict), "请检查群列表版本", 422)
+    result = {}
+    active = (r for r in rooms if r["role"] != "invited")
+    for index, room in enumerate(active):
+        if index >= 40:
+            break
+        key = room["id"]
+        if known.get(key) == room["edited"]:
+            continue
+        last = db.execute(
+            "SELECT stamp,data FROM ai_room_posts WHERE room=? ORDER BY stamp DESC LIMIT 1", (key,)
+        ).fetchone()
+        if last:
+            msg = site.open(last["data"])[-1]
+            result[key] = dict(stamp=last["stamp"], name=msg["name"], user=msg.get("user"),
+                               text=" ".join(msg["text"][:120].split()))
+    return result
 
 
 def access(db, u, key, *, invite=False):
@@ -133,7 +155,7 @@ def config(site, db, room):
 
 
 def history(site, db, room, *, since=0, before=None):
-    """Bound initial reads and backfill by complete exchanges, newest first."""
+    """Page by committed posts, including legacy exchanges stored as a single batch."""
     top = room["edited"] + 1
     if before is None:
         before = top
@@ -148,7 +170,7 @@ def history(site, db, room, *, since=0, before=None):
         if count >= 60 or size >= 200000:
             page["before"] = before
             break
-        messages = site.open(row["data"])
+        messages = identify(site.open(row["data"]), row["stamp"])
         count += len(messages)
         size += len(row["data"])
         batches.append(messages)
@@ -161,6 +183,7 @@ def append(site, db, room, messages, since):
     """Serialize appends inside the caller's write transaction, never over model I/O."""
     key = room["id"]
     stamp = max(now(), room["edited"] + 1)
+    identify(messages, stamp)
     db.execute("INSERT INTO ai_room_posts(room,stamp,data) VALUES(?,?,?)", (key, stamp, site.seal(messages)))
     db.execute("UPDATE ai_rooms SET edited=? WHERE id=?", (stamp, key))
     saved = dict(id=key, edited=stamp, messages=messages)
@@ -169,3 +192,71 @@ def append(site, db, room, messages, since):
         # on a second read must not turn a successful send into a retry.
         saved["intervening"] = history(site, db, room, since=since)
     return saved
+
+
+def identify(messages, stamp):
+    """Rows predating per-message delivery may contain a question and several answers."""
+    for index, msg in enumerate(messages):
+        msg["key"] = f"{stamp}-{index}"
+    return messages
+
+
+def reference(site, db, room, key):
+    match = isinstance(key, str) and re.fullmatch(r"([0-9]{1,16})-([0-9]{1,2})", key)
+    need(match, "引用消息无效", 422)
+    stamp, index = map(int, match.groups())
+    row = db.execute("SELECT data FROM ai_room_posts WHERE room=? AND stamp=?", (room["id"], stamp)).fetchone()
+    need(row, "引用的消息已不存在", 404)
+    items = site.open(row[0])
+    need(index < len(items), "引用的消息已不存在", 404)
+    source = items[index]
+    return dict(key=key, name=source["name"], text=source["text"][:500], bot=source.get("bot"))
+
+
+def receipt(db, room, u, nonce):
+    need(ident(nonce) and 8 <= len(nonce) <= 64, "请检查消息编号", 422)
+    row = db.execute(
+        """SELECT s.*,p.data FROM ai_room_sends s JOIN ai_room_posts p
+           ON p.room=s.room AND p.stamp=s.stamp WHERE s.room=? AND s.user=? AND s.nonce=?""",
+        (room["id"], u.id, nonce),
+    ).fetchone()
+    need(not row or row["revision"] == room["revision"], STALE, 409)
+    return row
+
+
+def deliver(site, db, room, u, m, msg):
+    """Durable human delivery without a model lease. A lost ack is safe to retry."""
+    expected(room, m, allow_posts=True)
+    nonce = m["nonce"]
+    prior = receipt(db, room, u, nonce)
+    if prior:
+        original, = site.open(prior["data"])
+        need(all(original.get(k) == msg.get(k) for k in ("text", "quote", "target", "turns", "summarize")),
+             "这一消息编号已经使用", 409)
+        result = dict(id=room["id"], messages=[original], edited=prior["stamp"],
+                      attempts=prior["attempts"], answered=bool(prior["answered"]))
+        if m["expected"] < prior["stamp"]:
+            result["intervening"] = history(site, db, room, since=m["expected"], before=prior["stamp"])
+        return result
+    saved = append(site, db, room, [dict(msg, nonce=nonce)], m["expected"])
+    db.execute(
+        "INSERT INTO ai_room_sends(room,user,nonce,stamp,revision) VALUES(?,?,?,?,?)",
+        (room["id"], u.id, nonce, saved["edited"], room["revision"]),
+    )
+    return dict(**saved, attempts=0, answered=False)
+
+
+def claim(db, room, u, nonce, attempt):
+    need(type(attempt) is int and 1 <= attempt <= 2**31, "无效的回复序号", 422)
+    row = db.execute(
+        """UPDATE ai_room_sends SET attempts=? WHERE room=? AND user=? AND nonce=?
+           AND revision=? AND attempts=? AND answered=0""",
+        (attempt, room["id"], u.id, nonce, room["revision"], attempt - 1),
+    )
+    need(row.rowcount, "这条消息已经请求过回复，请检查最新群消息", 409)
+
+
+def answer(site, db, room, u, nonce, msg, since):
+    db.execute("UPDATE ai_room_sends SET answered=1 WHERE room=? AND user=? AND nonce=?",
+               (room["id"], u.id, nonce))
+    return append(site, db, room, [msg], since)

@@ -52,6 +52,7 @@ export const chatSettings = () => startup ?? update()
 // All write routes respond with the entire settings document. Keep unrelated
 // domains intact, including an agent list refreshed by a different dialog.
 function publish(action: 'settings' | Edit[0], data: Settings, agents: Persona[]) {
+  const roomsEnabled = cfg.defaults.botRooms
   if (action === 'settings' || action === 'prefs' || action === 'provider' || action === 'delete-provider') {
     cfg.rooms = data.rooms
     cfg.roomBots = data.roomBots
@@ -83,6 +84,8 @@ function publish(action: 'settings' | Edit[0], data: Settings, agents: Persona[]
       cfg.defaults = data.defaults
       break
   }
+  if (roomsEnabled && !cfg.defaults.botRooms && typeof document !== 'undefined' && document.dispatchEvent)
+    document.dispatchEvent(new Event('bl:rooms-off'))
   S.team?.refreshSidebar?.('chats', 'agents')
   if (action !== 'settings' && action !== 'edit-chat' && action !== 'delete-chat') {
     document.querySelectorAll('[data-pane="chat"]').forEach(el => el.dispatchEvent(new Event('bl:models')))

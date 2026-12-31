@@ -185,7 +185,8 @@ class Site:
             need(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone(),
                  "工作空间不存在", 404)
         # The local key is separate from the SQLite database. Deployments may supply a managed secret.
-        self.room_runs = set()
+        self.room_runs = {}
+        self.room_listeners = {}
         self.key_lock = Lock()
         self.keyfile = folder / "vault.key"
         need(not self.keyfile.is_symlink())

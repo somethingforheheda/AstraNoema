@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import './pdf-evidence.mjs'
+import './room-chat.mjs'
 import { newOwner, openPage, waitForEditor, withWorkspace } from './browser.mjs'
 
 test('the floating entry resumes a verified conversation and its unsent draft, but New stays blank', async () => {
@@ -407,6 +408,7 @@ test('private Bot rooms opt in, preserve identities across reload and meter only
     await button('创建群聊').click()
     await input.waitFor()
     await input.fill('@所有人 是否要将每周例会从 40 分钟缩短为 20 分钟？')
+    await button('发言设置').click()
     await page.getByLabel('追加汇总').check()
     await input.press('Enter')
     await get('已保存 · 本次 4 次模型调用').waitFor()
@@ -417,6 +419,7 @@ test('private Bot rooms opt in, preserve identities across reload and meter only
     await input.waitFor()
     assert.equal(await pane.locator('.bl-room-message').count(), 4)
     await page.setViewportSize({ width: 390, height: 844 })
+    await button('群成员').click()
     await button('点名 成本顾问').click()
     await input.fill('试行前需要多少投入？')
     await button('发送').click()
@@ -470,6 +473,13 @@ test('a new Bot room can add its first model in place and hand off a reply as an
     await page.goto(base + '/#/ai/' + id)
     const pane = page.locator('.bl-rooms')
     const prompt = pane.getByRole('textbox', {name:'群聊消息'})
+    await prompt.fill('没有模型时也可以先把想法放在这里')
+    assert.ok(await button('发送').isEnabled())
+    const receipt = page.waitForResponse(res=>res.url().endsWith('/api/ai') &&
+      res.request().postDataJSON().action==='room-post')
+    await prompt.press('Enter')
+    assert.equal((await receipt).status(),200)
+    assert.equal((await call('room-get',{id})).messages[0].target,'human')
     await prompt.fill('@审阅 核对新的方案')
     assert.ok(await button('发送').isDisabled())
     await button('设置模型').click()
@@ -483,12 +493,12 @@ test('a new Bot room can add its first model in place and hand off a reply as an
     await button('发送').click()
     await pane.getByText('已保存 · 本次 1 次模型调用', {exact:true}).waitFor()
     const sent = await call('room-get', {id})
-    assert.equal(sent.messages.length, 2)
-    assert.equal(sent.messages[1].bot, 'bot-reviewer')
+    assert.equal(sent.messages.length, 3)
+    assert.equal(sent.messages[2].bot, 'bot-reviewer')
     await button('带到普通对话草稿').click()
     const draft = page.locator('[data-pane=chat] .bl-prompt[contenteditable=true]')
     await draft.waitFor()
-    assert.equal((await draft.innerText()).trim(), sent.messages[1].text)
+    assert.equal((await draft.innerText()).trim(), sent.messages[2].text)
     const settings = await call('settings')
     assert.equal(settings.usage, 1)
     assert.equal(settings.chats.length, 0)
@@ -559,6 +569,7 @@ test('shared Bot rooms sync invitations, free human messages, personal AI calls 
       defaults:{agent:{model:'quill'}},
     })
     await bob.reload()
+    await btn(bob, '群成员').click()
     await btn(bob, '点名 预算员').click()
     await msg(bob).fill('算总价')
     await msg(bob).press('Enter')
@@ -599,6 +610,7 @@ test('shared Bot rooms sync invitations, free human messages, personal AI calls 
     assert.equal(await pane(bob).getByText('采购 3 套设备').count(), 0)
     await btn(bob, '加入群聊').click()
     await pane(bob).getByText('采购 3 套设备', {exact:true}).waitFor()
+    await btn(bob, '群成员').click()
     await btn(bob, '退出群聊').click()
     await bob.locator('#dialog').getByRole('button', {name:'退出',exact:true}).click()
     await btn(bob, '新建群聊').waitFor()

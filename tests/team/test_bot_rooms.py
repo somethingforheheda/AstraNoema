@@ -499,7 +499,7 @@ def test_room_membership_and_encryption_survive_offline_backup_without_a_model(s
 
     app, owner, site = server
     peer, room = together(app, owner)
-    msg = say(peer, room, "只在加密存档中")["messages"]
+    msg = deliver(peer, room, "只在加密存档中", "backup-101", target="human")["messages"]
     backup, restored = tmp_path / "copy", tmp_path / "restored"
     assert copy_site(site.root, backup)["vault_required"]
     wrong = tmp_path / "wrong"
@@ -511,6 +511,7 @@ def test_room_membership_and_encryption_survive_offline_backup_without_a_model(s
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute("SELECT user,joined FROM ai_room_members").fetchone() == (person(peer)["id"], 1)
         assert site.open(db.execute("SELECT data FROM ai_room_posts").fetchone()[0]) == msg
+        assert db.execute("SELECT nonce, attempts, answered FROM ai_room_sends").fetchone() == ("backup-101", 0, 0)
         assert db.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
 
 
@@ -538,3 +539,241 @@ def test_child_rooms_are_independent_from_primary_membership_and_quotas(tmp_path
     assert request(owner, "room-list")["rooms"] == []
     request(owner, "room-get", 404, id=key)
     assert request(owner, "settings")["usage"] == 0
+
+
+# The current composer commits text first, then requests an independent reply.
+def deliver(c, room, prompt, nonce, status=200, target="bot-analyst", **kw):
+    return request(c, "room-post", status, id=room["id"], expected=room["edited"],
+                   prompt=prompt, target=target, nonce=nonce, **kw)
+
+
+def respond(c, room, nonce, status=200, attempt=1, **kw):
+    return request(c, "generate", status, mode="room", room=room["id"], post=nonce, attempt=attempt, **kw)
+
+
+def test_duplicate_delivery_does_not_duplicate_text_or_model_calls(models):
+    app, owner, site, _ = models
+    peer, room = together(app, owner)
+    post1 = deliver(owner, room, "给个建议", "request-1")
+    assert post1["messages"] == read(peer, room)["messages"]
+    assert not site.mock.calls
+    again = deliver(owner, room, "给个建议", "request-1")
+    assert again["edited"] == post1["edited"] and again["messages"] == post1["messages"]
+    deliver(owner, room, "改问题", "request-1", 409)
+    respond(peer, room, "request-1", 404)
+    respond(owner, room, "request-1", 422, prompt="伪造别人的话")
+    respond(owner, room, "request-1", 409, attempt=2)
+    result = respond(owner, room, "request-1")
+    assert result[-1]["finished"]["calls"] == 1
+    assert any(p.get("activity", {}).get("phase") == "posted" for p in result)
+    respond(owner, room, "request-1", 409)
+    respond(owner, room, "request-1", 409, attempt=2)
+    confirmed = deliver(owner, room, "给个建议", "request-1")
+    assert confirmed["answered"] and confirmed["attempts"] == 1
+    assert len(site.mock.calls) == 1 and len(read(owner, room)["messages"]) == 2
+    deliver(peer, room, "只发文字", "request-2", target="human")
+    respond(peer, room, "request-2", 422)
+    assert request(peer, "settings")["usage"] == 0
+
+
+def test_quote_is_resolved_from_visible_room_and_reaches_the_speaker(models):
+    app, owner, site, _ = models
+    peer, room = together(app, owner)
+    line = deliver(peer, room, "试行两周", "plain-101", target="human")["messages"][0]
+    other = create(owner)
+    deliver(owner, other, "解释", "test-1234", 404, quote=line["key"])
+    deliver(owner, room, "解释", "test-1234", 422, quote={"text": "伪造"})
+    msg = deliver(owner, room, "解释", "quote-101", quote=line["key"])["messages"][0]
+    assert msg["quote"]["name"] == "collaborator" and msg["quote"]["text"] == line["text"]
+    site.mock = Script("建议试行后复盘")
+    assert respond(owner, room, "quote-101")[-1]["finished"]["calls"] == 1
+    payload = json.loads(site.mock.calls[0]["messages"][-1]["content"])
+    assert payload["quoted_message"] == {"from": "collaborator", "text": "试行两周"}
+    assert read(peer, room)["messages"][-1]["source"] == msg["key"]
+
+
+def test_failed_speaker_preserves_text_and_finished_replies_and_allows_new_text(models):
+    _, owner, site, _ = models
+    room = create(owner)
+    site.mock = Script("第一次成功", httpcore.Response(503), httpcore.Response(503), "重试成功")
+    deliver(owner, room, "开会", "failing-001", target="all")
+    assert "error" in respond(owner, room, "failing-001")[-1]
+    assert [m["text"] for m in read(owner, room)["messages"]] == ["开会", "第一次成功"]
+    deliver(owner, room, "下一条", "failing-002")
+    assert "error" in respond(owner, room, "failing-002")[-1]
+    retry = deliver(owner, room, "下一条", "failing-002")
+    assert retry["attempts"] == 1 and not retry["answered"]
+    assert respond(owner, room, "failing-002", attempt=2)[-1]["finished"]["calls"] == 1
+    assert [m["text"] for m in read(owner, room)["messages"]] == ["开会", "第一次成功", "下一条", "重试成功"]
+
+
+def test_stream_and_queued_followup_allow_live_interleaving_by_sender_and_peer(models):
+    from concurrent.futures import ThreadPoolExecutor
+
+    app, owner, site, _ = models
+    peer, room = together(app, owner)
+    release = Event()
+
+    async def slow_reply():
+        yield b'data: {"choices":[{"delta":{"content":"step-"}}]}\n\n'
+        assert await asyncio.to_thread(release.wait, 15)
+        yield b'data: {"choices":[{"delta":{"content":"one"}}]}\n\ndata: [DONE]\n\n'
+
+    site.mock = Script(httpcore.Response(200, content=slow_reply()), "答第二条")
+    first = deliver(owner, room, "第一条", "my-send-1")
+    payload = dict(action="generate", mode="room", room=room["id"], post="my-send-1")
+    with owner.stream("POST", "/api/ai", json=payload) as response:
+        assert response.status_code == 200
+        stream = response.iter_lines()
+        assert json.loads(next(stream))["activity"]["phase"] == "start"
+        assert json.loads(next(stream))["activity"]["delta"] == "step-"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                live = request(peer, "room-get", id=room["id"], live=True, since=first["edited"])
+                assert live["unchanged"] and live["typing"]["bot"] == "bot-analyst"
+                second = deliver(owner, room, "第二条", "my-send-2", target="bot-reviewer")
+                queued = pool.submit(respond, owner, room, "my-send-2")
+                deliver(peer, room, "第三条", "my-send-3", target="human")
+                assert len(site.mock.calls) == 1
+                current = read(peer, room)
+                assert [m["text"] for m in current["messages"]] == ["第一条", "第二条", "第三条"]
+                assert second["messages"][0]["key"] == current["messages"][1]["key"]
+            finally:
+                release.set()
+            result = [json.loads(x) for x in stream]
+            assert result[-1]["finished"]["calls"] == 1
+            assert queued.result(timeout=12)[-1]["finished"]["calls"] == 1
+    current = read(peer, room)
+    assert [m["text"] for m in current["messages"]] == ["第一条", "第二条", "第三条", "step-one", "答第二条"]
+    assert len({m["key"] for m in current["messages"]}) == 5
+    assert "第三条" in str(site.mock.calls[1]) and "step-one" in str(site.mock.calls[1])
+    assert not request(peer, "room-get", id=room["id"], live=True).get("typing")
+
+
+def test_stopping_live_answer_keeps_the_question_and_skips_later_speakers(models):
+    _, owner, site, _ = models
+    room = create(owner)
+    stopped = Event()
+
+    async def live():
+        try:
+            yield b'data: {"choices":[{"delta":{"content":"preview"}}]}\n\n'
+            await asyncio.sleep(20)
+        finally:
+            stopped.set()
+
+    site.mock = Script(httpcore.Response(200, content=live()), "不可生成")
+    deliver(owner, room, "能看到我吗", "stopped-1", target="all")
+    data = dict(action="generate", mode="room", room=room["id"], post="stopped-1")
+    with owner.stream("POST", "/api/ai", json=data) as response:
+        lines = response.iter_lines()
+        assert "正在发言" in next(lines)
+        assert "preview" in next(lines)
+    assert stopped.wait(5)
+    assert len(site.mock.calls) == 1
+    assert [m["text"] for m in read(owner, room)["messages"]] == ["能看到我吗"]
+
+
+def test_no_new_audience_can_trigger_a_reply_to_an_older_post(models):
+    app, owner, site, _ = models
+    peer, room = together(app, owner)
+    deliver(owner, room, "第一条", "revision-1")
+    invite(owner, prior=read(owner, room))
+    respond(owner, room, "revision-1", 409)
+    request(peer, "room-get", 404, id=room["id"], live=True)
+    assert not site.mock.calls
+    latest = read(owner, room)
+    request(owner, "room-delete", id=room["id"], expected=latest["edited"])
+    with site.db() as db:
+        assert not db.execute("SELECT 1 FROM ai_room_sends").fetchone()
+
+
+def test_waiting_member_wakes_on_commit_and_loses_access_immediately_on_removal(models):
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+
+    app, owner, site, _ = models
+    peer, room = together(app, owner)
+    key = room["id"]
+
+    def listen(version, status=200):
+        future = pool.submit(request, peer, "room-get", status, id=key, since=version, live=True, listen=True)
+        deadline = monotonic() + 3
+        while not site.test_worker.room_listeners.get(key) and not future.done() and monotonic() < deadline:
+            sleep(0.01)
+        assert site.test_worker.room_listeners.get(key)
+        return future
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = listen(room["edited"])
+        commit = deliver(owner, room, "有新消息", "listen-1", target="human")
+        assert pending.result(timeout=2)["messages"] == commit["messages"]
+        pending = listen(commit["edited"], 404)
+        invite(owner, prior=read(owner, room))
+        assert pending.result(timeout=2)["error"]
+        assert key not in site.test_worker.room_listeners
+
+
+def test_queued_answer_rechecks_access_without_charging_a_removed_member(models):
+    app, owner, site, _ = models
+    peer, room = together(app, owner)
+    request(peer, "provider", name="Peer", base="https://provider.example/v1", secret="demo-research",
+            models=["quill"], defaults={"agent": {"model": "quill"}})
+    release = Event()
+
+    async def paused():
+        yield b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n'
+        assert await asyncio.to_thread(release.wait, 15)
+        yield b'data: {"choices":[{"delta":{"content":"last"}}]}\n\ndata: [DONE]\n\n'
+
+    site.mock = Script(httpcore.Response(200, content=paused()), "不应调用")
+    deliver(owner, room, "先发", "owner-101")
+    payload = dict(action="generate", mode="room", room=room["id"])
+    with owner.stream("POST", "/api/ai", json=dict(payload, post="owner-101")) as active:
+        a = active.iter_lines()
+        event = json.loads(next(a))["activity"]
+        assert event["phase"] == "start" and json.loads(next(a))["activity"]["delta"] == "first"
+        deliver(peer, room, "排队中", "peer-101")
+        with peer.stream("POST", "/api/ai", json=dict(payload, post="peer-101")) as waiting:
+            b = waiting.iter_lines()
+            try:
+                assert json.loads(next(b))["activity"]["phase"] == "queued"
+                assert request(peer, "room-get", live=True, id=room["id"])["typing"]["token"] == event["token"]
+                invite(owner, prior=read(owner, room))
+                request(peer, "room-get", 404, live=True, id=room["id"])
+                assert "typing" not in request(owner, "room-get", live=True, id=room["id"])
+            finally:
+                release.set()
+            assert "error" in json.loads(list(a)[-1])
+            assert "error" in json.loads(list(b)[-1])
+    assert request(peer, "settings")["usage"] == 0 and len(site.mock.calls) == 1
+    assert [m["text"] for m in read(owner, room)["messages"]] == ["先发", "排队中"]
+    assert not site.test_worker.room_runs
+
+
+def test_inbox_previews_only_for_active_rooms_on_explicit_list_reads(models):
+    app, owner, site, _ = models
+    peer = add(app, owner, "reader")
+    enable(owner)
+    enable(peer)
+    group = invite(owner, person(peer)["id"])
+    message = "这句话只给群成员看"
+    sent = deliver(owner, group, message * 22, "private-01", target="human")
+    assert not request(peer, "room-list", preview=True)["previews"]
+    assert message not in str(request(owner, "settings"))
+    assert message not in str(request(owner, "room-list"))
+    request(peer, "room-join", id=group["id"])
+    inbox = request(peer, "room-list", preview=True)
+    line = inbox["previews"][group["id"]]
+    assert line["user"] == person(owner)["id"] and line["stamp"] == sent["edited"]
+    assert line["text"] == (message * 22)[:120]
+    revisions = {r["id"]: r["edited"] for r in inbox["rooms"]}
+    assert request(peer, "room-list", preview=True, known=revisions)["previews"] == {}
+    current = read(owner, group)
+    site.mock = Script("新的回复")
+    deliver(owner, current, "简报", "private-02")
+    respond(owner, current, "private-02")
+    updated = request(peer, "room-list", preview=True, known=revisions)["previews"][group["id"]]
+    assert updated["name"] == "策划" and updated["text"] == "新的回复"
+    invite(owner, prior=read(owner, group))
+    assert request(peer, "room-list", preview=True) == {"rooms": [], "previews": {}}

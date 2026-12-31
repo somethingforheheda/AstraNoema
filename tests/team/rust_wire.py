@@ -278,7 +278,24 @@ def test_shared_room_membership_with_separate_worker(models):
                     prompt="@审阅 检查上面的讨论")[-1]["finished"]
     assert reply["calls"] == 1 and reply["messages"][-1]["bot"] == "bot-reviewer"
     assert request(owner, "settings")["usage"] == 0 and request(peer, "settings")["usage"] == 1
-    request(owner, "room-save", id=key, **form, expected=reply["edited"], humans=[])
+    # An updated tab can quote a legacy batch, post without waiting for the
+    # speaker, lose an acknowledgement, and then reconcile both deliveries.
+    line = dict(id=key, expected=reply["edited"], prompt="再给出一个例子", nonce="peer-turn-1",
+                target="bot-analyst", quote=reply["messages"][-1]["key"])
+    saved = request(peer, "room-post", **line)
+    assert request(peer, "room-post", **line)["messages"] == saved["messages"]
+    assert saved["messages"][0]["quote"]["text"] == reply["messages"][-1]["text"]
+    seen = request(owner, "room-get", id=key, since=reply["edited"], live=True, listen=True)
+    assert seen["messages"] == saved["messages"]
+    response = dict(mode="room", room=key, post=line["nonce"], attempt=1)
+    updates = request(peer, "generate", **response)
+    assert updates[-1]["finished"]["calls"] == 1
+    posted = next(p["activity"]["saved"] for p in updates if p.get("activity", {}).get("phase") == "posted")
+    assert posted["messages"][0]["source"] == saved["messages"][0]["key"]
+    assert request(owner, "room-get", id=key, since=saved["edited"])["messages"] == posted["messages"]
+    request(peer, "generate", 409, **response)
+    assert request(peer, "settings")["usage"] == 2
+    request(owner, "room-save", id=key, **form, expected=posted["edited"], humans=[])
     request(peer, "room-get", 404, id=key, since=reply["edited"])
     assert request(peer, "room-list")["rooms"] == []
 
