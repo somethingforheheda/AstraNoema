@@ -62,6 +62,7 @@ export class ChatSources {
     if (this.wholePage) this.picks.delete(this.wholePage)
     // Do not silently substitute the current page when explicit materials disappear.
     this.scope = this.wholePage ? 'page'
+      : selection?.text && selection.offset !== undefined ? 'text'
       : selection?.text || env.agent() || this.search || dbs.size || this.removed ? 'off' : 'follow'
     this.layoutOnly = !!(this.wholePage && options.layoutOnly)
   }
@@ -192,18 +193,19 @@ export class ChatSources {
   }
 
   get consentTarget() {
-    return this.scope === 'off' ? '' : this.page()?.id || ''
+    return this.scope === 'off' || this.scope === 'text' ? '' : this.page()?.id || ''
   }
 
   readOnly() {
     if (this.agentUnavailable || this.grant?.allowEdits === false) return true
-    if (this.scope === 'off' && this.ctx?.text && !this.picks.size && !this.dbs.size &&
+    if ((this.scope === 'off' || this.scope === 'text') && this.ctx?.text && !this.picks.size && !this.dbs.size &&
         (!this.availableById(this.ctx.page) || !S.team.canEdit(S.doc.pages[this.ctx.page]))) return true
-    const page = this.scope !== 'off' && this.page()
+    const page = this.scope !== 'off' && this.scope !== 'text' && this.page()
     return page ? !S.team.canEdit(page) : !S.team.info.canCreate
   }
 
   detach() {
+    if (this.scope === 'text') this.ctx = undefined
     this.wholePage = ''
     this.pinned = null
     this.layoutOnly = false
@@ -211,6 +213,7 @@ export class ChatSources {
   }
 
   attach(id: string, design = false) {
+    if (this.scope === 'text') this.ctx = undefined
     this.wholePage = id
     this.pinned = null
     this.scope = 'page'
@@ -221,6 +224,8 @@ export class ChatSources {
 
   choose(scope: ScopeChoice, page?: Page) {
     if (scope === 'off') return this.detach()
+    if (this.scope === 'text' && this.ctx && scope === 'follow') return
+    if (this.scope === 'text') this.ctx = undefined
     this.scope = scope
     if (scope === 'page' || (scope === 'follow' && !this.env.full())) this.pinned = null
     if (page) {
@@ -247,6 +252,7 @@ export class ChatSources {
   // Switching modes moves the same composer. Freeze the selection before
   // the editor releases it, and restore only an intact range on the same page.
   move(wide: boolean, openSource: boolean) {
+    if (this.scope === 'text') return
     if (wide) {
       if (this.scope !== 'off') {
         this.pinned = this.scope === 'page' ? null : this.blocks()
@@ -283,10 +289,36 @@ export class ChatSources {
     return true
   }
 
+  // An excerpt never grants whole-page access. Removing the chip leaves
+  // the composer unattached, but a fresh selection can still be picked up.
+  get followsText() {
+    return !this.env.full() && (this.scope === 'follow' || this.scope === 'text') &&
+      !this.pinned && !this.wholePage && !this.search && !this.layoutOnly && !this.grant?.fixed
+  }
+
+  textChanged(next?: Selection) {
+    if (!this.followsText) return false
+    const last = this.ctx
+    if (!next) {
+      if (this.scope !== 'text' || !last) return false
+      this.ctx = undefined
+      this.scope = 'follow'
+      return true
+    }
+    if (!next.text.trim() || next.offset === undefined || next.page !== editing()?.id ||
+        !this.validSelection(next)) return false
+    if (last?.page === next.page && last.blocks[0] === next.blocks[0] && last.offset === next.offset &&
+        last.text === next.text && last.html[0] === next.html[0]) return false
+    this.picks.delete(next.page)
+    this.scope = 'text'
+    this.ctx = next
+    return true
+  }
+
   selectionChanged(explicit = false) {
     const pick = S.blockSelection?.()
     if (!pick || pick.page !== editing()?.id) return false
-    if (explicit) {
+    if (explicit || this.scope === 'text') {
       if (!this.availablePage(editing())) return false
       this.ctx = undefined
       this.scope = 'follow'
@@ -302,6 +334,10 @@ export class ChatSources {
   }
 
   pageChanged() {
+    if (this.scope === 'text' && !this.env.full() && this.ctx?.page !== editing()?.id) {
+      this.ctx = undefined
+      this.scope = 'follow'
+    }
     if (this.scope === 'follow' && !this.pinned && !this.env.full()) {
       this.wholePage = ''
       this.layoutOnly = false
@@ -324,7 +360,8 @@ export class ChatSources {
         (draft.wholePage && !this.availableById(draft.wholePage)) ||
         !draft.picks.every(this.availableById) || !mentionedPages(draft.parts).every(this.availableById) ||
         !draft.dbs.every(this.availableDatabase) || (draft.blocks && !this.validBlocks(draft.blocks)) ||
-        (draft.ctx && !this.validSelection(draft.ctx))) {
+        (draft.ctx && (!this.validSelection(draft.ctx) ||
+          (draft.scope === 'text' && !this.env.full() && draft.ctx.page !== editing()?.id)))) {
       this.detach()
       this.ctx = undefined
       this.picks.clear()
@@ -367,7 +404,7 @@ export class ChatSources {
     return JSON.stringify([
       [...ids].map(id => [id, this.availableById(id) ? title(S.doc.pages[id]) : null]),
       [...this.dbs].map(id => [id, this.availableDatabase(id) ? S.doc.dbs[id].title || '' : null]),
-      this.readOnly(),
+      this.readOnly(), this.ctx && this.validSelection(this.ctx),
     ])
   }
 }

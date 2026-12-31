@@ -192,6 +192,10 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
     const progress = stack(log.root, status, open, out)
     progress.classList.add('bl-progress')
     const bubble = div('bl-bubble', request.prompt)
+    if (request.textSelection && turn.origin.selection) {
+      const excerpt = turn.origin.selection.text.trim().replace(/\s+/g, ' ')
+      bubble.prepend(div('bl-attached-names', row(icon('quote', 14), span('truncate', excerpt))))
+    }
     if (target)
       bubble.prepend(
         div(

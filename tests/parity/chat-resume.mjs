@@ -175,3 +175,130 @@ test('public child pages need one conversation confirmation and a second tab can
       await page.context().close()
     }, { mockAI: true })
   })
+
+test('the open AI pane follows a text selection without attaching the rest of the note', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const call = async (api, action, fields = {}) => {
+      const response = await fetch(base + '/api/' + api, {
+        method: 'POST', headers: authenticated, body: JSON.stringify({ action, ...fields }),
+      })
+      assert.equal(response.status, 200, action)
+      return response.json()
+    }
+    await call('ai', 'provider', {
+      name: 'fake', base: 'https://provider.example/v1', secret: 'demo-writing', models: ['quill'],
+      defaults: { chat: { model: 'quill' }, agent: { model: 'quill' } },
+    })
+    const start = await call('team', 'sync'), now = Date.now()
+    const note = (id, html) => ({
+      id, title: '手记', parent: null, props: {}, created: now, updated: now,
+      blocks: [{ id: 'intro', type: 'text', html }, { id: 'rest', type: 'text', html: '未选中的其他段落' }],
+    })
+    await call('team', 'commit', {
+      since: start.rev, access: start.access, versions: { pages: {}, dbs: {} }, request: 'text-selection-fixture',
+      delta: { pages: { garden: note('garden', '前言🐱<strong>春天</strong>来了，春天来了。'), next: note('next', '第二页') }, dbs: {} },
+    })
+    const page = await openPage(browser, base, cookie)
+    page.setDefaultTimeout(6500)
+    const errors = [], requests = []
+    page.on('pageerror', e => errors.push(e.message))
+    page.on('request', r => {
+      if (r.url().endsWith('/api/ai') && r.postDataJSON()?.action === 'generate') requests.push(r.postDataJSON())
+    })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto(base + '/#/garden')
+    await waitForEditor(page, 'garden')
+    const pane = page.locator('[data-pane=chat]')
+    const prompt = pane.locator('.bl-prompt[contenteditable=true]')
+    const chip = pane.locator('.bl-selection-chip')
+    const block = page.locator('#scroll [data-bid=intro] .rich').first()
+    const select = async which => {
+      await block.evaluate((el, which) => {
+        el.focus()
+        const first = el.querySelector('strong').firstChild, tail = el.lastChild
+        if (which === 'first') getSelection().setBaseAndExtent(tail, 2, first, 0)
+        else if (which === 'second') getSelection().setBaseAndExtent(tail, 3, tail, 7)
+        else getSelection().collapse(tail, 1)
+      }, which)
+    }
+    await page.locator('.bl-floating-ai').click()
+    await prompt.fill('帮我解释这段话')
+    await select('first')
+    await chip.waitFor()
+    assert.match(await chip.textContent(), /春天来了/)
+    assert.equal(await pane.locator('.bl-scope').innerText(), '选文')
+    assert.equal(await pane.getByRole('button', { name: '总结选区' }).count(), 1)
+    await prompt.click()
+    assert.ok(await page.evaluate(() => !CSS.highlights || CSS.highlights.has('bl-chat-selection')))
+    await chip.locator('button').first().click()
+    assert.equal(await page.locator('.bl-selection-preview').innerText(), '春天来了')
+    await page.keyboard.press('Escape')
+    await pane.getByRole('button', { name: '移除选中文字' }).click()
+    await chip.waitFor({ state: 'detached' })
+    assert.equal(await prompt.innerText(), '帮我解释这段话')
+    assert.equal(await pane.locator('.bl-scope').innerText(), '不附页')
+    assert.ok(await page.evaluate(() => !CSS.highlights?.has('bl-chat-selection')))
+    const rect = await block.locator('strong').boundingBox()
+    const y = rect.y + rect.height / 2
+    await page.mouse.move(rect.x + 1, y)
+    await page.mouse.down()
+    await page.mouse.move(rect.x + rect.width - 1, y, { steps: 6 })
+    await page.mouse.up()
+    await chip.waitFor()
+    assert.equal(await chip.textContent(), '春天')
+    await select('caret')
+    await chip.waitFor({ state: 'detached' })
+    await select('second')
+    await chip.waitFor()
+    await prompt.click()
+    assert.equal(requests.length, 0)
+    const sent = page.waitForResponse(r => r.url().endsWith('/api/ai') && r.request().postDataJSON()?.action === 'generate')
+    await prompt.press('Enter')
+    assert.equal((await sent).status(), 200)
+    assert.equal(requests.length, 1)
+    const request = requests[0]
+    assert.equal(request.originPage, 'garden')
+    assert.equal(request.selected, '春天来了')
+    assert.deepEqual(request.textSelection, { blockId: 'intro', start: 8, end: 12 })
+    assert.deepEqual(request.pages, [])
+    assert.deepEqual(request.dbs, [])
+    assert.equal(request.wholePage, undefined)
+    assert.equal(request.blockIds, undefined)
+    assert.doesNotMatch(JSON.stringify(request), /前言|其他段落|<strong>/)
+    const replace = pane.getByRole('button', { name: '替换选区', exact: true })
+    await replace.waitFor()
+    await chip.waitFor({ state: 'detached' })
+    assert.equal(await pane.locator('.bl-bubble .bl-attached-names').textContent(), '春天来了')
+    const replacement = await pane.locator('.bl-message .bl-prose').first().textContent()
+    assert.ok(replacement)
+    await replace.click()
+    await page.waitForFunction(
+      expected => document.querySelector('#scroll [data-bid=intro] .rich')?.textContent === expected,
+      '前言🐱春天来了，' + replacement + '。',
+    )
+    assert.equal(await block.locator('strong').textContent(), '春天')
+    await pane.locator('.bl-chat-collapse').click()
+    await pane.waitFor({ state: 'detached' })
+    // Selecting first and then opening the pane uses the same narrow scope.
+    await select('first')
+    await page.locator('.bl-floating-ai').click()
+    await chip.waitFor()
+    const quick = page.waitForRequest(r => r.url().endsWith('/api/ai') && r.postDataJSON()?.action === 'generate')
+    await pane.getByRole('button', { name: '总结选区' }).click()
+    const summary = (await quick).postDataJSON()
+    assert.match(summary.prompt, /总结选中文字/)
+    assert.equal(summary.selected, '春天来了')
+    assert.deepEqual(summary.textSelection, { blockId: 'intro', start: 3, end: 7 })
+    assert.deepEqual(summary.pages, [])
+    assert.equal(summary.wholePage, undefined)
+    await chip.waitFor({ state: 'detached' })
+    await select('first')
+    await chip.waitFor()
+    await page.evaluate(() => { location.hash = '#/next' })
+    await waitForEditor(page, 'next')
+    await chip.waitFor({ state: 'detached' })
+    assert.deepEqual(errors, [])
+    await page.context().close()
+  }, { mockAI: true })
+})

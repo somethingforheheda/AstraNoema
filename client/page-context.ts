@@ -252,7 +252,15 @@ export function layoutModel(page: Page, changes: readonly LayoutChange[], parse?
   }
   return model
 }
-export type ScopeChoice = 'follow' | 'blocks' | 'page' | 'off'
+// Ranges are measured in Unicode code points to match the AI worker. The
+// editor keeps HTML and surrounding text locally for a possible replacement.
+export function textSelection(selection?: { offset?: number; blocks: string[]; text: string }) {
+  if (selection?.offset === undefined || !selection.text || selection.blocks.length !== 1) return
+  const start = selection.offset
+  return { blockId: selection.blocks[0], start, end: start + Array.from(selection.text).length }
+}
+
+export type ScopeChoice = 'follow' | 'blocks' | 'page' | 'text' | 'off'
 export type BlockPick = { page: string; ids: string[] }
 export function scopeFor(prompt: string, page: string, selected: BlockPick | null, choice: ScopeChoice) {
   const ids = selected?.page === page ? selected.ids : []
@@ -269,7 +277,7 @@ export function scopeFor(prompt: string, page: string, selected: BlockPick | nul
     /(?:不要|禁止|无需|不用|别)(?:再|自动)?(?:发送|读取|引用|添加|带上|附带)(?:这|左|本|整|当前)|(?:don't|do not|without) (?:read|use|include).{0,12}page/i.test(
       prompt,
     )
-  if (choice === 'off' || !page || noPage) return { id: '', ids: [], missing: false }
+  if (choice === 'off' || choice === 'text' || !page || noPage) return { id: '', ids: [], missing: false }
   const subset =
     choice === 'blocks' || (choice === 'follow' && (!whole || blocks) && (ids.length > 0 || blocks))
   return { id: page, ids: subset ? ids : [], missing: subset && !ids.length, design: intent.layout }

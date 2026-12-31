@@ -63,6 +63,7 @@ if __name__ == "__main__":
             "tests/team/test_maintenance.py",
             "tests/team/test_ai.py::test_agent_plan",
             "tests/team/test_ai.py::test_edit_requested_selection_only",
+            "tests/team/test_ai.py::test_text_selection_context",
             "tests/team/test_ai.py::test_long_context_is_complete_or_explicitly_rejected",
             "tests/team/test_ai.py::test_multi_step_agent_query_insert_review_and_undo",
             "tests/team/test_ai.py::test_dragged_scope_projections_plans_and_safe_undo",

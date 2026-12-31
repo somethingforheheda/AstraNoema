@@ -5,6 +5,7 @@ import {
 } from '../public/ui.js'
 import { cfg, active, settings, picker, skills, effortPicker } from './ai-config'
 import { face } from './agent-ui'
+import { currentTextSelection, highlightChatSelection } from './inline'
 import { availableSource, availableDatabase } from './ai-sources'
 import { check, flex, row, sub } from './widgets'
 import { refreshPanelContent } from './panels'
@@ -188,6 +189,7 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     const src = sources.resolve(ask.value)
     const planned = policy()
     if (editor.quickTask === 'research') return '深度剖析 · 可调用只读子代理核对资料，按实际请求计费'
+    if (sources.ctx && !sources.validSelection(sources.ctx)) return '选区已失效，请移除或重新选择'
     if (src.unavailable) return '已附带的页面已不可用，请移除或重新选择'
     if (src.missing) return '请先在左侧拖选区块'
     if (sources.search && !src.ids.length) return '仅检索相关片段 · 此次只读'
@@ -232,7 +234,8 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
   const sourceControl = btn(null, '', (_e: Event, t: HTMLElement) => sourceMenu(t), 'btn small bl-scope')
   function updateSource() {
     const target = sources.resolve(ask.value)
-    const caption = target.unavailable
+    const excerpt = sources.scope === 'text' && sources.ctx
+    const caption = excerpt ? '选文' : target.unavailable
       ? '来源已失效'
       : target.missing
         ? '未选区块'
@@ -243,23 +246,24 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
             : sources.search
               ? '片段'
               : '整页'
-    const name = target.id ? title(S.doc.pages[target.id]) : ''
+    const name = excerpt && sources.validSelection(excerpt) ? title(S.doc.pages[excerpt.page])
+      : target.id ? title(S.doc.pages[target.id]) : ''
     const detail = caption + (name ? ' · ' + name : '')
     if (sourceControl.dataset.state === detail) return
     sourceControl.dataset.state = detail
     sourceControl.setAttribute('aria-label', 'AI 范围 · ' + detail)
     sourceControl.setAttribute('aria-haspopup', 'dialog')
     sourceControl.dataset.tip =
-      (target.unavailable
+      (excerpt ? '仅附带选中文字 · ' + name : target.unavailable
         ? '已附带的页面已不可用，请移除或重新选择'
         : !target.id
           ? '没有随附当前页'
           : target.ids.length
             ? '只发送选中区块 · ' + name
             : '随消息发送整页 · ' + name) + '\n点击切换范围'
-    sourceControl.classList.toggle('narrowed', !!target.ids.length || target.missing || target.unavailable)
+    sourceControl.classList.toggle('narrowed', !!excerpt || !!target.ids.length || target.missing || target.unavailable)
     sourceControl.replaceChildren(
-      icon(target.ids.length ? 'checkSquare' : target.id ? 'page' : 'minus', 14),
+      icon(excerpt ? 'quote' : target.ids.length ? 'checkSquare' : target.id ? 'page' : 'minus', 14),
       span('truncate', caption),
       icon('down', 12),
     )
@@ -270,7 +274,7 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     const sel = sources.blocks()
     const count = page && sel?.page === page.id ? sel!.ids.length : 0
     const entries = [
-      ['follow', '跟随左侧', '有选区时仅处理选中的区块，否则处理整页'],
+      ['follow', '跟随左侧', '选中文字或区块时只附带选区，否则附带整页'],
       ['page', '当前整页', page ? title(page) : '本页不允许 AI 访问'],
       ['blocks', '所选区块', count ? '只处理选中的 ' + count + ' 个区块' : '请在左侧拖动鼠标选择区块'],
       ['off', '不附带页面', '仅发送指令和你添加的材料'],
@@ -288,7 +292,7 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
               draw()
               ask.focus({ preventScroll: true })
             },
-            sources.scope === key ? icon('check', 16) : null,
+            (sources.scope === 'text' ? sources.ctx ? 'follow' : 'off' : sources.scope) === key ? icon('check', 16) : null,
           )
           line.disabled = (key === 'blocks' && !count) || (key !== 'off' && !page)
           return line
@@ -327,7 +331,7 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
   })
   view.pane.addEventListener('bl:selection', () => {
     if (view.full || !session.editable) return
-    if (sources.selectionChanged()) searchToggle.checked = false
+    if (sources.selectionChanged()) return draw()
     updateSource()
     warn()
   })
@@ -335,6 +339,59 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     sources.pageChanged()
     draw()
   })
+  // Follow the visible note only. Focusing the composer also collapses the
+  // browser selection, so a caret in the prompt must not drop the excerpt.
+  const listen = { signal: session.signal, capture: true }
+  const noteText = '#scroll [data-doc] .rich, #peek [data-doc] .rich'
+  let draggingText = false
+  const trackText = () => {
+    if (draggingText || !session.editable || !sources.followsText) return
+    const native = window.getSelection()
+    const node = native?.anchorNode || document.activeElement
+    const element = node instanceof Element ? node : node?.parentElement
+    if (!element?.closest(noteText) || element.closest('.bl-pane, .bl-inline-writer, [hidden], [inert]')) return
+    const next = currentTextSelection()
+    if ((next || native?.isCollapsed) && sources.textChanged(next)) draw()
+  }
+  // Cloning a rich paragraph on every mouse move would slow down long selections.
+  document.addEventListener('pointerdown', event => {
+    draggingText = event.button === 0 && event.target instanceof Element && !!event.target.closest(noteText)
+  }, listen)
+  const finishDrag = () => {
+    if (!draggingText) return
+    draggingText = false
+    trackText()
+  }
+  document.addEventListener('pointerup', finishDrag, listen)
+  document.addEventListener('pointercancel', finishDrag, listen)
+  document.addEventListener('selectionchange', trackText, listen)
+  session.signal.addEventListener('abort', () => highlightChatSelection(), { once: true })
+
+  function drawSelection() {
+    const sel = sources.ctx
+    const valid = !!sel && sources.validSelection(sel)
+    highlightChatSelection(valid && !view.full ? sel : undefined)
+    if (!sel?.text) return
+    const sample = Array.from(sel.text.trim().slice(0, 96).replace(/\s+/g, ' '))
+    const excerpt = sample.slice(0, 24).join('') + (sample.length > 24 || sel.text.length > 96 ? '…' : '')
+    const preview = btn('quote', valid ? excerpt : '选区已失效', (_, target) => {
+      if (!session.editable || sources.ctx !== sel || !sources.validSelection(sel)) return draw()
+      pop(target, [
+        sub(title(S.doc.pages[sel.page]) + ' · ' + Array.from(sel.text).length + ' 字'),
+        div('bl-selection-preview', sel.text),
+      ], { width: 320, above: true, sheet: true, cls: 'bl-selection-pop' })
+    }, 'btn small bl-selection-open', '查看选中文字', 15)
+    preview.setAttribute('aria-label', valid ? '查看选中文字 · ' + excerpt : '选区已失效')
+    preview.setAttribute('aria-haspopup', 'dialog')
+    const remove = ib('x', '移除选中文字', () => {
+      if (!session.editable || sources.ctx !== sel) return
+      const restore = prompt.save()
+      sources.ctx = undefined
+      draw()
+      restore()
+    }, 'bl-selection-remove', 13)
+    chips.append(div('bl-selection-chip', preview, remove))
+  }
   function voice() {
     return S.team.ai.voice(session.transcription(ask))
   }
@@ -365,15 +422,18 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
         card.dispatchEvent(new Event('bl:approval'))
       }
     }
-    for (const action of feed.querySelectorAll<HTMLElement>('.bl-hello-page')) action.hidden = !availablePage(editing())
+    for (const action of feed.querySelectorAll<HTMLElement>('.bl-hello-page')) {
+      action.hidden = !availablePage(editing())
+      if (action.dataset.label) {
+        const label = action.dataset.label + (sources.ctx?.text ? '选区' : '此页面')
+        action.setAttribute('aria-label', label)
+        action.querySelector('.truncate')!.textContent = label
+      }
+    }
     renderIdentity()
     chips.replaceChildren()
     drawPage()
-    if (sources.ctx?.text) {
-      const sample = Array.from(sources.ctx.text.trim().slice(0, 96).replace(/\s+/g, ' '))
-      const excerpt = sample.slice(0, 24).join('') + (sample.length > 24 || sources.ctx.text.length > 96 ? '…' : '')
-      addChip('选区 · ' + excerpt, () => (sources.ctx = undefined), 'quote')
-    }
+    drawSelection()
     for (const id of sources.picks) if (id !== sources.wholePage) addChip(availablePage(S.doc.pages[id]) ? title(S.doc.pages[id]) : '来源已失效', () => sources.picks.delete(id))
     for (const id of sources.dbs) {
       const name = S.doc.dbs[id]?.title
@@ -577,21 +637,21 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
       const p = editing()
       if (!p || !availablePage(p)) return toast('当前页面不可用于 AI')
       const source = sources.resolve('')
-      const subset = source.ids.length > 0
+      const subset = sources.ctx?.text ? '选中文字' : source.ids.length ? '选中的区块' : '当前页面'
       if (source.unavailable) return toast('已附带的页面已不可用，请移除或重新选择')
       if (source.missing) return toast('请先拖选区块，或切换到当前整页')
-      command = command.replace(/(?:当前)?所选(?:内容|材料)/g, subset ? '选中的区块' : '当前页面')
+      command = command.replace(/(?:当前)?所选(?:内容|材料)/g, subset)
       const run = () => {
         closeModal()
         if (editing()?.id !== p.id || !session.editable) return
-        if (!source.id && !attachPage(p.id)) return
+        if (!source.id && !sources.ctx?.text && !attachPage(p.id)) return
         editor.quick(command, forced)
         void submit(forced)
       }
-      if (ask.value.trim() || files.names().length || sources.picks.size || sources.dbs.size || sources.ctx?.text) {
+      if (ask.value.trim() || files.names().length || sources.picks.size || sources.dbs.size) {
         promptWith(command)
         editor.quickTask = forced
-        if (!source.id) attachPage(p.id)
+        if (!source.id && !sources.ctx?.text) attachPage(p.id)
         draw()
         return
       }
@@ -608,6 +668,11 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
         { width: 213, above: true, sheet: true },
       )
     }
+    const pageAction = (glyph: string, verb: string, run: (event: MouseEvent, target: HTMLElement) => void) => {
+      const action = btn(glyph, verb + '此页面', run, 'item bl-hello-action bl-hello-page', '', 18)
+      action.dataset.label = verb
+      return action
+    }
     const routine = btn('routine', '安排任务', () => schedule(), 'item bl-hello-action', '', 18)
     routine.append(span('bl-fresh', '新'))
     feed.append(
@@ -616,15 +681,8 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
         mark,
         greeting,
         S.team.info.canCreate ? routine : null,
-        btn(
-          'summary',
-          '总结此页面',
-          () => use('请总结当前所选内容，概括要点、结论和待办，保留关键数据。'),
-          'item bl-hello-action bl-hello-page',
-          '',
-          18,
-        ),
-        btn('language', '翻译此页面', translate, 'item bl-hello-action bl-hello-page', '', 18),
+        pageAction('summary', '总结', () => use('请总结当前所选内容，概括要点、结论和待办，保留关键数据。')),
+        pageAction('language', '翻译', translate),
         btn(
           'analyze',
           '深度剖析',

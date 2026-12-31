@@ -511,7 +511,8 @@
     -webkit-text-fill-color: currentColor;
   }
 }
-/* Text selections stay in the document. Only explicit references travel with a request. */
+/* Keep the source range visible while the user types in the writer or sidebar. */
+::highlight(bl-chat-selection),
 ::highlight(bl-writing) {
   background: color-mix(in srgb, var(--blue) 25%, transparent);
   color: inherit;
@@ -1257,6 +1258,45 @@ body.resizing.bl-ai-resizing-height::after {
 }
 
 /* Explicit current-page context and per-model effort. */
+.bl-selection-chip {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(100%, 300px);
+  border: 1px solid var(--border2);
+  border-radius: 99px;
+  padding: 1px 3px;
+  color: var(--label);
+}
+.bl-selection-chip .bl-selection-open.btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  gap: 5px;
+  border-radius: inherit;
+}
+.bl-selection-chip .bl-selection-remove {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  color: var(--muted);
+  border-radius: inherit;
+}
+.bl-selection-pop .bl-sub {
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+}
+.bl-selection-preview {
+  max-height: min(36vh, 280px);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 4px 8px 8px;
+  font-size: 14px;
+  line-height: 1.6;
+  user-select: text;
+}
 .bl-askbox .bl-chiprow {
   align-items: center;
   min-width: 0;

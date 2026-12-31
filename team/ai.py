@@ -27,6 +27,8 @@ from .chat_trace import HEADER, Attempt
 from .conversation import Conversation
 from .core import Problem, dump, ident, load, need, now, text, uid
 from .http import check, payload, resolve_site, who
+from .inline_refs import project_refs
+from .workspace import raw as raw_record
 from .page_design import link_labels, selected_doc
 from . import pdf_evidence
 from .providers import EndpointMissing, Gateway, credentials, gateway, prefs, settings
@@ -233,6 +235,28 @@ def local(site, db, u, cmd, m):
     }
 
 
+def text_selection(scope, request, selected):
+    """Verify a range against the visible block without granting access to the page."""
+    pid, span = request.get("originPage"), request["textSelection"]
+    invalid = "文字选区无效，请重新选择"
+    changed = "选中的原文已变化，请重新选择"
+    need(ident(pid) and isinstance(span, dict) and ident(span.get("blockId")), invalid, 422)
+    start, end = span.get("start"), span.get("end")
+    need(type(start) is int and type(end) is int and 0 <= start < end and end - start <= 180000, invalid, 422)
+    block = next((b for b in raw_record(scope.db, "pages", pid)["blocks"] if b["id"] == span["blockId"]), None)
+    need(block and block["type"] in {
+        "text", "todo", "h1", "h2", "h3", "bullet", "number", "quote", "callout", "toggle", "code"
+    }, changed, 409)
+    project_refs(scope, block)
+    content = notes.text_of(block.get("html", ""))
+    length = end - start
+    # A file, if present, starts on the next line. Never supply neighboring text from storage.
+    excerpt = selected[:length]
+    need(end <= len(content) and excerpt.strip() and excerpt == content[start:end]
+         and selected[length:length + 1] in ("", "\n"), changed, 409)
+    return {"页面ID": pid, "区块ID": block["id"], "起始位置": start, "结束位置": end, "原文": excerpt}
+
+
 def content_messages(db, u, site, m, s, *, attempt=None):
     cmd = m.get("skill")
     need(cmd is None or isinstance(cmd, str), "技能编号无效", 422)
@@ -291,6 +315,7 @@ def content_messages(db, u, site, m, s, *, attempt=None):
         need(agent and whole and s.can_write(whole), "请先选择可编辑的当前页面")
     if m.get("originPage"):
         need(ident(m["originPage"]) and s.ai_ok(m["originPage"]), "此页已关闭向外部模型发送内容")
+    selection = text_selection(s, m, selected) if "textSelection" in m else None
     citations = []
     memory = BASE + "\n" + instruction + "\n" + skill
     if m.get("research") is True:
@@ -436,6 +461,18 @@ def content_messages(db, u, site, m, s, *, attempt=None):
     if thread.pdf_documents:
         memory += pdf_evidence.INSTRUCTION
         instruction += pdf_evidence.INSTRUCTION
+    if selection:
+        excerpt = selection["原文"]
+        need(selected.startswith(excerpt), "文字选区与附件范围重叠", 422)
+        selected = selected[len(excerpt):].removeprefix("\n")
+        data["文字选区"] = selection
+        guidance = (
+            "\n用户在笔记中选中了「文字选区」里的原文。“这段”和“选中内容”均指这段原文。"
+            "位置按区块内的 Unicode 码点从 0 计数，结束位置不包含在内。"
+            "选区仅提供引用，不能据此读取整页或修改其他文字。若要求改写选区，直接给出替换文本供用户确认。"
+        )
+        memory += guidance
+        instruction += guidance
     if selected:
         data["选中材料"] = selected
     if materials:

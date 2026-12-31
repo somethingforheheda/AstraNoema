@@ -219,6 +219,76 @@ test('retry refreshes references by ID, while obsolete mentions and literal @ te
   assert.equal(canRestoreTurn(1, 1, '', 1), false)
 })
 
+test('text context stays narrow on full screen, revalidates on flush and respects explicit scope changes', () => {
+  const { sources, state, pages, info, prepare, input } = fixture()
+  const excerpt = { page: 'a', blocks: ['a1'], text: '春🐱', html: ['早春🐱晚'], types: ['text'], offset: 1 }
+  input.task = '解释选中文字'
+  input.parts = [input.task]
+  input.files.text = ['附件']
+  assert.ok(sources.textChanged(excerpt))
+  assert.equal(sources.consentTarget, '')
+  const turn = prepare()
+  assert.deepEqual(turn.request.textSelection, { blockId: 'a1', start: 1, end: 3 })
+  assert.equal(turn.request.selected, '春🐱\n附件')
+  assert.equal(turn.request.originPage, 'a')
+  assert.deepEqual(turn.request.pages, [])
+  assert.deepEqual(turn.request.dbs, [])
+  assert.equal(turn.request.wholePage, undefined)
+  assert.equal(turn.request.blockIds, undefined)
+  assert.ok(!JSON.stringify(turn.request).includes('早春'))
+  assert.deepEqual(sources.schedule(input.task, input.parts, false).pages, [])
+  sources.move(true, false)
+  state.full = true
+  turn.validate()
+  assert.equal(sources.textChanged({ ...excerpt, offset: 2 }), false)
+  assert.equal(prepare().request.wholePage, undefined)
+  state.full = false
+  sources.move(false, false)
+  state.current = false
+  assert.throws(turn.validate, SourceChanged)
+  assert.throws(prepare, /选区已不可用/)
+  state.current = true
+  sources.textChanged({ ...excerpt, offset: 2 })
+  assert.throws(turn.validate, SourceChanged)
+  info.aiBlocked.a = true
+  assert.throws(prepare, /选区已不可用/)
+  info.aiBlocked.a = false
+  sources.choose('page', pages.a)
+  assert.equal(sources.ctx, undefined)
+  assert.equal(sources.textChanged(excerpt), false)
+  assert.equal(prepare().request.wholePage, 'a')
+  sources.choose('off')
+  assert.equal(sources.textChanged(excerpt), false)
+  assert.equal(prepare().request.originPage, undefined)
+})
+
+test('block picks, navigation and fixed agent sources do not inherit a live text selection', () => {
+  const { sources, state, input, prepare } = fixture()
+  const excerpt = { page: 'a', blocks: ['a1'], text: 'fi', html: ['fixture'], types: ['text'], offset: 0 }
+  input.task = '分析'
+  input.parts = [input.task]
+  assert.ok(sources.textChanged(excerpt))
+  state.selected = { page: 'a', ids: ['a1'] }
+  assert.ok(sources.selectionChanged())
+  assert.equal(sources.ctx, undefined)
+  assert.deepEqual(prepare().request.blockIds, ['a1'])
+  state.selected = null
+  sources.textChanged(excerpt)
+  S.pageId = 'b'
+  sources.pageChanged()
+  assert.equal(sources.ctx, undefined)
+  assert.equal(prepare().request.selected, '')
+  assert.equal(sources.textChanged(excerpt), false)
+  S.pageId = 'a'
+  sources.textChanged(excerpt)
+  state.agent = 'fixed'
+  state.grant = { fixed: true, pages: ['b'] }
+  sources.loadAgent(state.grant)
+  assert.equal(sources.textChanged(excerpt), false)
+  assert.equal(sources.ctx, undefined)
+  assert.deepEqual(prepare().request.pages, ['b'])
+})
+
 test('a block range and a picker-issued mention define a narrow request in every pane mode', () => {
   const { state, sources, prepare, input } = fixture()
   state.selected = { page: 'a', ids: ['a1'] }

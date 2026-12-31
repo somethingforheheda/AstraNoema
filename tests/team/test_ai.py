@@ -151,6 +151,42 @@ def test_edit_requested_selection_only(models):
     request(other, "generate", 422, prompt="help")
 
 
+@pytest.mark.parametrize("mode", ["agent", "writing"])
+def test_text_selection_context(models, mode):
+    from notebook_api import make_block
+
+    _, c, site, _ = models
+    state = post(c, "sync")
+    pid = state["doc"]["home"]
+    page = state["doc"]["pages"][pid]
+    block = make_block("text", "前文🐱<strong>花园</strong><br>日记，另有花园，后文")
+    page["blocks"] = [block, make_block("text", "无关的另一段")]
+    commit(c, state, {pid: page})
+    selection = dict(blockId=block["id"], start=3, end=8)
+    body = dict(mode=mode, prompt="解释这一段", selected="花园\n日记\n附件材料", originPage=pid,
+                textSelection=selection, approval="readonly")
+    request(c, "generate", **body)
+    payload = json.loads(model_requests(site)[-1])
+    content = json.loads(next(m["content"] for m in payload["messages"] if m["role"] == "user"))
+    if mode == "agent":
+        assert "current_page" not in content
+        content = json.loads(content["task"])
+    assert content["文字选区"] == {
+        "页面ID": pid, "区块ID": block["id"], "起始位置": 3, "结束位置": 8, "原文": "花园\n日记"
+    }
+    assert content["选中材料"] == "附件材料"
+    sent = json.dumps(payload, ensure_ascii=False)
+    assert all(x not in sent for x in ["前文", "后文", "无关的另一段"])
+    count = len(model_requests(site))
+    for edit in [dict(start=True), dict(end=3), dict(start=-1), dict(end=1000000)]:
+        request(c, "generate", 422, **(body | dict(textSelection=selection | edit)))
+    request(c, "generate", 409, **(body | dict(selected="不匹配的选文")))
+    request(c, "generate", 409, **(body | dict(textSelection=selection | dict(blockId="removed_block"))))
+    post(c, "ai-policy", page=pid, deny=True)
+    request(c, "generate", 403, **body)
+    assert len(model_requests(site)) == count
+
+
 def test_agent_plan(models):
     app, c, site, id = models
     before = post(c, "sync")

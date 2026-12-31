@@ -534,7 +534,7 @@ class Fake:
             return
         system = msgs[0]["content"]
         task = json.loads(msgs[-1]["content"]) if isinstance(msgs[-1]["content"], str) else {}
-        selected = task.get("选中材料", "")
+        selected = task.get("文字选区", {}).get("原文", task.get("选中材料", ""))
         if "公式" in system:
             value = "1 + 2"
         elif "单元格" in system:

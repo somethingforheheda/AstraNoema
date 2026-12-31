@@ -60,6 +60,7 @@ export type GenerateRequest = Partial<ChatModel> & {
   prompt?: string
   skill?: string
   selected?: string
+  textSelection?: ReturnType<typeof import('./page-context').textSelection>
   originPage?: string
   pages?: string[]
   dbs?: string[]

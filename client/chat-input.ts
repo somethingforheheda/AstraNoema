@@ -345,6 +345,7 @@ export class ChatInput {
         if (!session.live || this.edits !== submittedAt) return
         this.skill = ''
         this.quickTask = ''
+        if (turn.request.textSelection && sources.ctx === turn.origin.selection) sources.ctx = undefined
         sources.layoutOnly = false
       },
     }

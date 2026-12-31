@@ -23,6 +23,7 @@ import {
 import { cleanHTML, fillRich, plain, inlineMarkdown, parseMarkdown, restoreRange } from '../public/rich.js'
 import { block, blockSubtreeEnd } from '../public/model.js'
 import { availableSource } from './ai-sources'
+import { textSelection } from './page-context'
 import { send, type Block, type Page, checkAiWrite } from './net'
 import { writingAnswer } from './writing-answer'
 import {
@@ -61,6 +62,14 @@ export type Selection = {
   marks?: string[]
 }
 const ranges = new WeakMap<Selection, Range>()
+export function highlightChatSelection(sel?: Selection) {
+  if (!CSS.highlights || typeof Highlight === 'undefined') return
+  const range = sel && ranges.get(sel)
+  if (range && !range.collapsed && range.commonAncestorContainer.isConnected)
+    CSS.highlights.set('bl-chat-selection', new Highlight(range))
+  else CSS.highlights.delete('bl-chat-selection')
+}
+
 const supported = ['text', 'todo', 'h1', 'h2', 'h3', 'bullet', 'number', 'quote', 'callout', 'toggle', 'code']
 export function selected(p: Page, blocks?: Block[], el?: HTMLElement, range?: Range): Selection {
   const all = blocks === undefined
@@ -114,10 +123,10 @@ export function selected(p: Page, blocks?: Block[], el?: HTMLElement, range?: Ra
   return info
 }
 function liveBlocks(p: Page, sel: Selection) {
-  const byId = new Map(p.blocks.map((b) => [b.id, b]))
+  const byId = sel.blocks.length > 1 ? new Map(p.blocks.map((b) => [b.id, b])) : null
   const result: Block[] = []
   for (const [i, id] of sel.blocks.entries()) {
-    const b = byId.get(id)
+    const b = byId ? byId.get(id) : p.blocks.find(block => block.id === id)
     if (!b || b.type !== sel.types[i] || !supported.includes(b.type) || (b.html || '') !== sel.html[i]) return null
     result.push(b)
   }
@@ -593,6 +602,7 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
           skill: which,
           prompt,
           selected: sel.text,
+          textSelection: textSelection(sel),
           pages: [...references],
         },
         controller.signal,

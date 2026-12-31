@@ -1,5 +1,5 @@
 import { describePDFs, type PDFInput, type PDFCitation, type PDFSource } from './pdf-evidence'
-import { agentTurn, type QuickTask } from './page-context'
+import { agentTurn, textSelection, type QuickTask } from './page-context'
 import { SourceChanged, type ChatSources } from './chat-sources'
 import type { ChatModel, PromptParts } from './chat-drafts'
 
@@ -26,6 +26,7 @@ export type ChatRequest = ChatModel & ReturnType<typeof agentTurn> & {
   prompt: string
   skill: string
   selected: string
+  textSelection?: ReturnType<typeof textSelection>
   pdfFiles?: PDFInput[]
   images: string[]
   agentStream: boolean
@@ -146,6 +147,7 @@ export function prepareRequest(sources: ChatSources, input: RequestInput) {
     prompt: input.task || input.skillName || '',
     skill: input.skill,
     selected,
+    textSelection: textSelection(origin.selection),
     ...(pdfFiles ? { pdfFiles } : {}),
     images: [...input.files.images],
     agentStream: input.stream,
