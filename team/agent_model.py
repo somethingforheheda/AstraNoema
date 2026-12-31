@@ -135,37 +135,43 @@ async def responses_turn(gateway, body, preview):
 
 @dataclass
 class Turn:
-    """One shared budget, even when a read-only research helper is used."""
+    """One shared budget, even when several temporary helpers run concurrently."""
 
     gateway: object = field(repr=False)
     preview: object = field(repr=False)
     progress: object = field(repr=False)
     requests: int = 0
     tool_count: int = 0
-    research_calls: int = 0
-    delegated: int = 0
+    helper_count: int = 0
+    helper_names: frozenset[str] = frozenset()
+    assigned: int = 0
+    started: int = 0
+    completed: int = 0
+    retried_task: bool = False
     missing_edit: object = field(default=None, repr=False)
     images: tuple = field(default=(), repr=False)
     corrected: bool = False
     responses: bool = field(init=False)
 
     def __post_init__(self):
+        need(0 <= self.helper_count <= 3, "每轮最多创建 3 个临时子代理", 422)
         self.responses = bool(ASTRA.search(self.gateway.model))
 
-    async def invoke(self, messages, schemas, researcher, *, force=False):
+    async def invoke(self, messages, schemas, helper, *, force=None):
         need(self.requests < 10, "已达到代理步骤上限，没有写入任何内容", 422)
-        if researcher:
-            need(self.research_calls < 3 and self.requests < 9, "已达到资料核对上限，请缩小资料范围", 422)
-            self.research_calls += 1
+        if helper:
+            # Leave one model call for the parent to synthesize the reports.
+            need(self.requests < 9, "已达到子代理调用上限，请缩小任务范围", 422)
         self.requests += 1
         gw = self.gateway
-        preview = None if researcher else self.preview
-        images = () if researcher else self.images
+        preview = None if helper or self.completed < self.helper_count else self.preview
+        images = () if helper else self.images
         def responses_body():
-            tools = [dict(type="function", **t["function"]) for t in schemas]
-            body = dict(model=gw.model, input=wire_messages(messages, True, images), tools=tools)
+            body = dict(model=gw.model, input=wire_messages(messages, True, images))
+            if schemas:
+                body["tools"] = [dict(type="function", **t["function"]) for t in schemas]
             if force:
-                body["tool_choice"] = {"type": "function", "name": "propose"}
+                body["tool_choice"] = {"type": "function", "name": force}
             return body
 
         tried_responses = False
@@ -175,21 +181,22 @@ class Turn:
                 return await responses_turn(gw, responses_body(), preview)
             except EndpointMissing:
                 # Only an absent route, before any result or side effect, permits one fallback.
-                if self.requests != 1 or self.tool_count or researcher:
+                if self.requests != 1 or self.tool_count or helper:
                     raise
                 self.responses = False
         body = dict(
             model=gw.model,
             messages=wire_messages(messages, False, images),
-            tools=schemas,
             stream=bool(preview),
         )
+        if schemas:
+            body["tools"] = schemas
         if force:
-            body["tool_choice"] = {"type": "function", "function": {"name": "propose"}}
+            body["tool_choice"] = {"type": "function", "function": {"name": force}}
         try:
             return await chat_turn(gw, body, preview)
         except EndpointMissing:
-            if tried_responses or self.requests != 1 or self.tool_count or researcher:
+            if tried_responses or self.requests != 1 or self.tool_count or helper:
                 raise
             self.responses = True
             return await responses_turn(gw, responses_body(), preview)
@@ -219,12 +226,17 @@ class Turn:
                 args["arguments_json"] = dump(args["arguments_json"])
             if name == "task":
                 need(
-                    not self.delegated and args.get("subagent_type") == "notes-researcher",
-                    "资料核对范围已达到上限",
+                    set(args) == {"description", "subagent_type"}
+                    and isinstance(args["subagent_type"], str) and args["subagent_type"] in self.helper_names
+                    and isinstance(args["description"], str) and args["description"].strip()
+                    and len(args["description"]) <= 24000,
+                    "子代理类型或任务说明无效，请重新分派",
                     422,
                 )
-                self.delegated += 1
-                await self.progress("research", "交叉核对所选资料")
+                need(self.assigned < (self.helper_count or 1), "已达到本轮子代理数量上限", 422)
+                self.assigned += 1
+                if not self.helper_count:
+                    await self.progress("research", "交叉核对所选资料")
             parsed.append(dict(id=cid, name=name, args=args))
         return AIMessage(content=answer, tool_calls=parsed, additional_kwargs=extra)
 
@@ -234,13 +246,14 @@ class NotebookModel(BaseChatModel):
 
     _turn: Turn = PrivateAttr()
     _allowed: frozenset = PrivateAttr()
-    _researcher: bool = PrivateAttr()
+    _helper: bool = PrivateAttr()
+    _calls: int = PrivateAttr(default=0)
 
-    def __init__(self, turn, allowed, *, researcher=False):
+    def __init__(self, turn, allowed, *, helper=False):
         super().__init__(cache=False, disable_streaming=True)
         self._turn = turn
         self._allowed = frozenset(allowed)
-        self._researcher = researcher
+        self._helper = helper
 
     @property
     def _llm_type(self):
@@ -253,28 +266,52 @@ class NotebookModel(BaseChatModel):
         # Explicit capabilities only. A new built-in tool cannot silently become available.
         schemas = [convert_to_openai_tool(t) for t in tools]
         allowed = [s for s in schemas if s["function"]["name"] in self._allowed]
+        for schema in allowed:
+            fn = schema["function"]
+            if fn["name"] == "task":
+                fn["parameters"]["properties"]["subagent_type"]["enum"] = sorted(self._turn.helper_names)
         return self.bind(boundless_tools=allowed)
 
     def _generate(self, *args, **kwargs):
         raise RuntimeError("Only asynchronous notebook requests are supported")
 
-    async def _agenerate(self, messages, *, boundless_tools, **kwargs):
+    async def _agenerate(self, messages, *, boundless_tools=(), **kwargs):
+        turn = self._turn
         offered = {s["function"]["name"] for s in boundless_tools}
-        need(offered and offered <= self._allowed, "未授权的代理工具", 403)
-        result = await self._turn.invoke(messages, boundless_tools, self._researcher)
+        need((offered or self._helper) and offered <= self._allowed, "未授权的代理工具", 403)
+        pending = not self._helper and turn.completed < turn.helper_count
+        if self._helper:
+            # Each child has its own model adapter. The last call must deliver
+            # a report, even for a child that could keep reading more sources.
+            self._calls += 1
+            limit = 2 if turn.helper_count == 3 else 3
+            need(self._calls <= limit, "已达到资料核对上限，请缩小资料范围", 422)
+            if self._calls == limit:
+                offered.clear()
+        elif turn.helper_count:
+            # Read-only delegation and staging a change must never race.
+            offered.discard("propose" if pending else "task")
+        schemas = [s for s in boundless_tools if s["function"]["name"] in offered]
+        result = await turn.invoke(messages, schemas, self._helper)
+        if pending and not result[1]:
+            if not turn.retried_task:
+                turn.retried_task = True
+                await turn.progress("retry", "正在重新分派子任务")
+                result = await turn.invoke(messages, schemas, False, force="task")
+            need(any(c["name"] == "task" for c in result[1]), "模型未按要求调用子代理，请重试或更换模型", 502)
         # A fluent answer is not a write. Retry a missing proposal once, on the
         # same user turn, with tool_choice and the original request budget.
         if (
-            not self._researcher
+            not self._helper
             and "propose" in offered
             and not result[1]
-            and self._turn.missing_edit
-            and self._turn.missing_edit()
+            and turn.missing_edit
+            and turn.missing_edit()
         ):
-            if not self._turn.corrected:
-                self._turn.corrected = True
-                await self._turn.progress("retry", "正在生成实际修改")
-                result = await self._turn.invoke(messages, boundless_tools, False, force=True)
+            if not turn.corrected:
+                turn.corrected = True
+                await turn.progress("retry", "正在生成实际修改")
+                result = await turn.invoke(messages, schemas, False, force="propose")
             need(result[1], "模型只生成了回复，没有提交修改。页面保持原样。", 502)
-        message = await self._turn.decode(result, offered)
+        message = await turn.decode(result, offered)
         return ChatResult(generations=[ChatGeneration(message=message)])

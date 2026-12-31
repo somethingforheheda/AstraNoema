@@ -283,6 +283,8 @@ class Proposal:
         self.prefer_list = False
         self.prefer_chart = ""
         self.images = ()
+        self.helper_count = 0
+        self.helper_request = ""
         self.excerpts_only = False
         self.transient_read_only = False
         self.operations = []
@@ -838,6 +840,16 @@ async def run_agent(
     if instructions:
         extra += "\nUser preferences: " + instructions
     task_data = {"task": prompt, "selected_sources": plan.outline(), "can_propose": plan.can_write}
+    helper_sources = []
+    if plan.helper_count:
+        task_data["subagent_count"] = plan.helper_count
+        # Only include identifiers already authorized in the parent outline.
+        # No page bodies, database columns or conversation history are copied.
+        outline = task_data["selected_sources"]
+        helper_sources = [
+            *({"page_id": p["id"], "title": p["title"]} for p in outline["pages"]),
+            *({"database_id": d["id"], "title": d["name"]} for d in outline["databases"]),
+        ]
     if plan.whole:
         extra += "\n" + PAGE_GUIDE + (DESIGN_GUIDE if plan.can_write and not plan.rewrite else "")
         task_data["current_page"] = {
@@ -888,9 +900,13 @@ async def run_agent(
         extra,
         task,
         conversation,
-        preview if stream_text and status else None,
+        # For delegated edits, report the validated preview instead of
+        # streaming a model's premature claim that the note changed.
+        preview if stream_text and status and not (plan.helper_count and plan.can_write) else None,
         progress,
         research=research and not plan.can_write and bool(plan.page_ids or plan.db_ids),
+        helper_count=plan.helper_count,
+        helper_context=(plan.helper_request, helper_sources),
         missing_edit=lambda: bool(plan.intent and not plan.operations and not pending_corrections),
         images=plan.images,
     )
@@ -923,6 +939,15 @@ async def run_agent(
             "模型未提交有效的新正文，原页面保持不变。请重试整页改写。",
             422,
         )
+    if plan.helper_count and plan.operations:
+        # A proposal is never a commit receipt. The review card tracks the
+        # eventual decision, including a later discard or undo.
+        summary = f"已生成 {len(plan.operations)} 项修改预览，确认后写入。"
+        if len(plan.operations) == 1:
+            body = plan.operations[0]["arguments"].get("markdown")
+            if isinstance(body, str) and 0 < len(body) <= 4000:
+                summary += "\n\n" + body.strip("\n")
+        return summary
     return result
 
 

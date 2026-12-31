@@ -5,7 +5,57 @@ from __future__ import annotations
 import re
 
 from .ai_review import before_append, plain_addition
-from .core import need
+from .core import Problem, need
+
+
+# Recognize a request on the latest user message only. A quoted example,
+# attachment or older turn cannot opt the user into extra model calls.
+DELEGATE = re.compile(
+    r"(?:创建|新建|启动|开启|启用|开|安排|派出|分派|分配|委派|召集|调用|使用|用|让|找|叫|派|请|建|拉起|起)"
+    r"\s*(?:出|一下|上)?\s*(?P<zh>[0-9一二两三四五六七八九十几多]+)?\s*(?:个|名|位)?\s*"
+    r"(?:(?:临时|独立|只读|不同|并行|专门|AI)的?\s*){0,3}"
+    r"(?:(?:负责|擅长|用于)[^，。！？,.\n]{1,16}的)?(?:子代理|子智能体|(?:子\s*|sub[ -]?)agents?(?![a-z]))"
+    r"|\b(?:spawn|create|start|launch|use|ask|have|delegate to|spin up)\s+"
+    r"(?:(?P<en>[0-9]+|a|an|one|two|three|four|five|several|multiple)\s+)?"
+    r"(?:(?:new|temporary|independent|parallel|read-only)\s+){0,3}sub[ -]?agents?\b",
+    re.IGNORECASE,
+)
+
+
+def delegation_request(query):
+    """Return the requested number of temporary workers and the remaining edit request."""
+    if not re.search(r"子代理|子智能体|agent", query, re.I):
+        return 0, query
+    task = re.sub(r'「[^」]*」|“[^”]*”|"[^"]*"|`[^`]*`', " ", query)
+    task = " ".join(task.replace("\n", "，").split())
+    match = DELEGATE.search(task)
+    if not match:
+        return 0, query
+    # Only imperative clauses opt in. In particular, 用 in 禁用/停用 and
+    # mentions in questions about the feature must not start a paid run.
+    lead = re.split(r"[\n，。！？；：,;:!?]", task[:match.start()])[-1].strip()
+    if not re.fullmatch(
+        r"(?:请|麻烦|你|帮我|帮忙|替我|给我|我想|我希望|让|现在|这次|本次|先|再|并|同时|直接|试着|尝试|去|来|"
+        r"可以|能|为我|那就|就|please|can you|could you|i want you to|also|then| ){0,10}",
+        lead, re.I,
+    ) or re.match(
+        r"\s*(?:吗|么|的|[?？]|了(?:吗|没)|功能|有什么|有哪些|是否|是怎么|会不会|会更|怎么|为什么|好处)",
+        task[match.end():],
+    ):
+        return 0, query
+    raw = (match["zh"] or match["en"] or "").lower()
+    if not raw:
+        count = 2 if re.search(r"分工|分别|并行|sub[ -]?agents\b", task, re.I) else 1
+    elif raw in ("1", "一", "one", "a", "an"):
+        count = 1
+    elif raw in ("2", "二", "两", "几", "多", "two", "multiple", "several"):
+        count = 2
+    elif raw in ("3", "三", "three"):
+        count = 3
+    else:
+        raise Problem("每轮可以创建 1 至 3 个临时子代理，请调整数量", 422)
+    # Creating a worker is not a request to create a notebook page.
+    return count, DELEGATE.sub(" ", task).strip()
 
 
 def unreferenced(db, pid, inserted_ids):
@@ -115,6 +165,8 @@ def rewrite_request(query, title):
 def edit_kind(query):
     # Quoted copy can contain questions. A question outside it still isn't a grant.
     task = re.sub(r'“[^”]{1,2000}”|「[^」]{1,2000}」|"[^"\n]{1,2000}"', "“文本”", query.strip())
+    if "代理" in task or "智能体" in task or "agent" in task.lower():
+        task = DELEGATE.sub(" ", " ".join(task.split()))
     if STYLE.search(task):
         if STYLE_ADVICE.search(task):
             return ""
@@ -132,6 +184,17 @@ def edit_kind(query):
     if EDIT.search(task):
         return "edit"
     return ""
+
+
+def wants_writeback(task):
+    """A draft or editing advice is distinct from an explicit notebook change."""
+    if DISCUSS.search(task) or re.search(r"不要|不用|禁止|无需|别写|不写|只读|只给", task):
+        return False
+    return bool(re.search(
+        r"写回|写入|追加到|写到|插入到|放到|保存到|(?:创建|新建|修改|更新|改写|替换|重写)"
+        r".{0,12}(?:页|笔记|文档|数据库|区块)|\b(?:append|write back|save (?:to|as))\b",
+        task, re.I,
+    ))
 
 
 def request_kind(query, prior, thread, pid):

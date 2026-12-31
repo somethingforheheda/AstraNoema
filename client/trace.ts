@@ -19,6 +19,7 @@ export type TraceEventKind =
   | 'correction'
   | 'retry'
   | 'research'
+  | 'subagent'
 
 const symbols: Record<TraceEventKind, string> = {
   start: 'bulb',
@@ -32,6 +33,7 @@ const symbols: Record<TraceEventKind, string> = {
   correction: 'search',
   retry: 'refresh',
   research: 'search',
+  subagent: 'people',
 }
 
 export type TraceVisit = (page: Page, options?: NavigationOptions) => void
@@ -66,6 +68,7 @@ export type ParsedTraceEvent =
   | (TraceEventBase & { kind: 'draft'; index?: number; draft?: TraceOperation })
   | (TraceEventBase & { kind: 'review'; count?: number })
   | (TraceEventBase & { kind: 'checklist'; items: TraceChecklistItem[] })
+  | (TraceEventBase & { kind: 'subagent'; index: number; count: number; done: boolean })
   | (TraceEventBase & { kind: 'correction' | 'retry' | 'research'; count?: number })
   | (TraceEventBase & { kind: 'other'; rawKind: string; count?: number })
 
@@ -130,6 +133,9 @@ function parseEvent(raw: Record<string, unknown>): ParsedTraceEvent {
       return { ...base, kind, index: asNumber(raw.index), draft: parseOperation(raw.draft) }
     case 'checklist':
       return { ...base, kind, items: parseChecklistItems(raw.items) }
+    case 'subagent':
+      return { ...base, kind, index: asNumber(raw.index) ?? 0, count: asNumber(raw.count) ?? 0,
+        done: raw.status === 'completed' }
     default:
       return { ...base, kind: 'other', rawKind: kind, count: asNumber(raw.count) }
   }
@@ -262,6 +268,8 @@ export function trace(agent?: string | null, operations?: readonly TraceOperatio
   const head = h('summary', '', face(style, 24), caption, icon('right', 13))
   const root = h('details', { class: 'bl-trace working' }, head, list)
   const entries: ParsedTraceEvent[] = []
+  const assistants = new Map<number, HTMLElement>()
+  const completed = new Set<number>()
   let checklist: HTMLDivElement | undefined
   const updatePlan = (evt: Extract<ParsedTraceEvent, { kind: 'checklist' }>) => {
     if (!checklist) {
@@ -291,6 +299,18 @@ export function trace(agent?: string | null, operations?: readonly TraceOperatio
   const step = (raw: TraceEventInput) => {
     if (!isRecord(raw)) return
     const evt = parseEvent(raw)
+    if (evt.kind === 'subagent') {
+      const row = assistants.get(evt.index) ?? div('bl-trace-row')
+      if (!assistants.has(evt.index)) {
+        list.append(row)
+        entries.push(evt)
+        assistants.set(evt.index, row)
+      }
+      if (evt.done) completed.add(evt.index)
+      row.replaceChildren(icon(evt.done ? 'check' : symbols.subagent, 15), span('truncate', evt.label))
+      caption.textContent = '子代理协作 · 已完成 ' + completed.size + '/' + evt.count
+      return
+    }
     if (evt.kind === 'checklist' && evt.items.length) {
       if (!checklist) entries.push(evt)
       updatePlan(evt)
@@ -334,7 +354,14 @@ export function trace(agent?: string | null, operations?: readonly TraceOperatio
         : hasStats
           ? '查到 ' + total + ' 项结果'
           : '已完成'
-    caption.textContent = text + ' · ' + entries.length + ' 步'
+    if (error) for (const [index, row] of assistants) {
+      if (!completed.has(index))
+        row.replaceChildren(icon('x', 15), span('truncate', '子代理 ' + index + ' · 已中断'))
+    }
+    const summary = !error && completed.size
+      ? completed.size + ' 个子代理已完成' + (count ? ' · ' + text : '')
+      : text
+    caption.textContent = summary + ' · ' + entries.length + ' 步'
     if (!entries.length) root.hidden = true
   }
   return { root, step, finish }

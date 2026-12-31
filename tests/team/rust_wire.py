@@ -218,6 +218,28 @@ def test_tree_references_survive_commit_and_undo(server, linked):
     assert not restored["dbs"][did].get("trash")
 
 
+@pytest.mark.parametrize("mode,workers,model,calls", [
+    ("chat", 1, "quill", 3), ("agent", 3, "quill", 5), ("agent", 2, "gpt-6.3-astra", 5),
+])
+def test_interactive_subagents_share_the_account_and_do_not_edit(models, mode, workers, model, calls):
+    _, client, _, _ = models
+    before = post(client, "sync")
+    scope = {} if mode == "chat" else dict(pages=[before["doc"]["home"]], wholePage=before["doc"]["home"])
+    packets = request(
+        client, "generate", mode=mode, model=model, prompt=f"新建 {workers} 个子代理评估项目风险，再汇总。",
+        approval="review", agentStream=True, remember=True, **scope,
+    )
+    assert "finished" in packets[-1], packets[-1]
+    finished = packets[-1]["finished"]
+    assert [p["text"] for p in packets if "text" in p] == [f"已汇总 {workers} 份独立报告。"]
+    assert not finished["plan"] and post(client, "sync")["rev"] == before["rev"]
+    assert request(client, "settings")["usage"] == calls
+    saved = request(client, "chat", id=finished["chat"])["messages"][-1]
+    completed = [e for e in saved["activity"] if e["kind"] == "subagent" and e["status"] == "completed"]
+    assert sorted(step["index"] for step in completed) == list(range(1, workers + 1))
+    assert "独立报告 ·" not in str(saved)
+
+
 def test_worker_sees_live_edits_and_notifies_on_commit(models):
     app, browser, _, _ = models
     pid = post(browser, "sync")["doc"]["home"]

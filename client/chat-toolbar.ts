@@ -57,6 +57,17 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     draw()
     ask.focus()
   }
+  function delegateMenu(target: HTMLElement) {
+    if (!session.editable) return
+    pop(target, [
+      sub('临时子代理只读，按实际模型请求计费'),
+      ...[1, 2, 3].map(n => item('people', n + ' 个子代理', () => {
+        if (!session.editable) return
+        const task = n === 1 ? '独立分析' : '从不同角度分别分析'
+        promptWith('请启动 ' + n + ' 个临时子代理，' + task + '以下任务，最后由你汇总。')
+      })),
+    ], { width: 280, above: true, sheet: true })
+  }
   function agentMenu(target: HTMLElement) {
     if (!session.editable || !S.team.info.canCreate) return
     const list = cfg.agents
@@ -192,6 +203,8 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     if (sources.ctx && !sources.validSelection(sources.ctx)) return '选区已失效，请移除或重新选择'
     if (src.unavailable) return '已附带的页面已不可用，请移除或重新选择'
     if (src.missing) return '请先在左侧拖选区块'
+    if (/^请启动 [123] 个临时子代理，/.test(ask.value))
+      return '子代理仅在本轮工作 · 按实际模型请求计费'
     if (sources.search && !src.ids.length) return '仅检索相关片段 · 此次只读'
     if (editor.quickTask === 'answer') return '此次只读 · 不会修改笔记'
     if (planned === 'readonly') return '代理只读 · 不会修改笔记'
@@ -523,6 +536,9 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
           : null,
         current && canDesign(current) ? item('palette', '美化整页', () => attach(true)) : null,
         item('search', '选择笔记或数据库', choose),
+        !editor.agent && !sources.layoutOnly && editor.quickTask !== 'research'
+          ? item('people', '子代理协作', () => delegateMenu(target))
+          : null,
         !lockedApproval() && policy() !== 'readonly'
           ? item('table', '用代理创建数据库', () => useDatabaseAgent())
           : null,

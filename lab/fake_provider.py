@@ -51,6 +51,14 @@ def page_operation(current):
     return dict(operation="format_page", arguments_json=json.dumps(styles, ensure_ascii=False))
 
 
+ASSIGNMENTS = [("analyst", "整理要点"), ("reviewer", "检查遗漏"), ("writer", "拟定建议")]
+
+
+def helper_report(messages):
+    if any(m.get("role") == "system" and "You are a temporary read-only assistant." in m["content"] for m in messages):
+        return "独立报告 · " + messages[-1]["content"]
+
+
 class Fake:
     def __init__(self, step_delay=0):
         self.calls = []
@@ -66,10 +74,12 @@ class Fake:
             return httpcore.Response(self.responses_status, content=b'{"error":"private upstream details"}')
         step = any(m.get("type") == "function_call_output" for m in request["input"])
         current = None
+        delegates = 0
         for msg in reversed(request["input"]):
             if msg.get("role") == "user" and request.get("tools"):
                 with contextlib.suppress(ValueError, TypeError, AttributeError):
                     data = json.loads(msg["content"])
+                    delegates = data.get("subagent_count", 0)
                     if any(word in data.get("task", "") for word in ("排版", "美化", "设计修改", "配色")):
                         current = data.get("current_page")
                 break
@@ -79,7 +89,21 @@ class Fake:
             summary = "最高强度的测试回答。"
         elif step and current:
             summary = "已整理整页排版预览，保留原文和链接。"
-        if (
+        report = helper_report(request["input"])
+        reports = [m["output"] for m in request["input"] if m.get("type") == "function_call_output"
+                   and "独立报告" in m["output"]]
+        if report or delegates:
+            final = True
+            summary = report or f"已汇总 {len(reports)} 份独立报告。"
+        if delegates and len(reports) < delegates and any(t["name"] == "task" for t in request["tools"]):
+            # Model a provider that supports one function call per response.
+            i = len(reports)
+            role, assignment = ASSIGNMENTS[i]
+            item = dict(
+                type="function_call", id=f"fc_helper_{i}", call_id=f"helper_{i}", name="task",
+                arguments=json.dumps(dict(subagent_type=role, description=assignment)), status="completed",
+            )
+        elif (
             self.read_turn
             and not step
             and any(t.get("name") == "read_conversation" for t in request.get("tools", []))
@@ -222,6 +246,11 @@ class Fake:
             yield self.response_reply(obj)
             return
         msgs = obj["messages"]
+        if report := helper_report(msgs):
+            if self.step_delay:
+                await asyncio.sleep(self.step_delay)
+            yield httpcore.Response(200, content=wire(response({"role": "assistant", "content": report})))
+            return
         if obj.get("tools"):
             if self.step_delay:
                 await asyncio.sleep(self.step_delay)
@@ -245,7 +274,21 @@ class Fake:
             tool = ""
             args = {}
             dashboard = "数据库" in prompt and ("跟踪" in prompt or "看板" in prompt)
-            if "task" in offered and not steps:
+            delegates = source.get("subagent_count")
+            if delegates and "task" in offered and not steps:
+                calls = [
+                    dict(id=f"helper_{i}", type="function", function=dict(
+                        name="task", arguments=json.dumps(dict(subagent_type=role, description=assignment)),
+                    ))
+                    for i, (role, assignment) in enumerate(ASSIGNMENTS[:delegates])
+                ]
+                msg = dict(role="assistant", content=None, tool_calls=calls)
+                yield httpcore.Response(200, content=wire(response(msg, "tool_calls")))
+                return
+            elif delegates:
+                reports = [m["content"] for m in msgs if m["role"] == "tool" and "独立报告" in m["content"]]
+                assert len(reports) == delegates
+            elif "task" in offered and not steps:
                 tool = "task"
                 args = dict(subagent_type="notes-researcher", description="核对这页的标题和结构。")
             elif "演示分步" in prompt and "write_todos" in offered and steps in (0, 2):
@@ -473,7 +516,9 @@ class Fake:
                         else "已完成所选资料的阅读。"
                     )
                 )
-                if prompt == "核对样例第三页" and "[PDF1:3]" in source["task"]:
+                if delegates:
+                    summary = f"已汇总 {len(reports)} 份独立报告。"
+                elif prompt == "核对样例第三页" and "[PDF1:3]" in source["task"]:
                     summary = "船队将在东岸汇合 [PDF1:3]。"
                 out = response({"role": "assistant", "content": summary})
             if obj.get("stream") and self.agent_stream != "plain":

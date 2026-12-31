@@ -20,6 +20,7 @@ STEPS = {
     "query",
     "search",
     "research",
+    "subagent",
     "checklist",
     "draft",
     "review",

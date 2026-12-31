@@ -20,7 +20,10 @@ from .agents import (
     run_agent,
     sources,
 )
-from .ai_edits import allow_chat_edit, allow_reuse, chat_consent, permissions, request_kind, rewrite_request
+from .ai_edits import (
+    allow_chat_edit, allow_reuse, chat_consent, delegation_request,
+    permissions, request_kind, rewrite_request, wants_writeback,
+)
 from .ai_review import mode_for, review_reason
 from .automation import _site_active, fire, list_agents, manage, queue, recover
 from .chat_trace import HEADER, Attempt
@@ -290,6 +293,11 @@ def content_messages(db, u, site, m, s, *, attempt=None):
     agent = m.get("mode") == "agent"
     whole = m.get("wholePage")
     design = m.get("layoutOnly") is True
+    helper_count, edit_query = 0, query
+    if m.get("mode") in ("agent", "chat") and not (binding or design or m.get("research")):
+        helper_count, edit_query = delegation_request(query)
+        if helper_count:
+            agent = True
     ids = m.get("blockIds", [])
     if "blockIds" in m:
         need(
@@ -325,6 +333,12 @@ def content_messages(db, u, site, m, s, *, attempt=None):
     if agent and not m.get("search"):
         approval = mode_for(m, u, prefs_now, s)
         transient = False
+        if helper_count and approval != "readonly":
+            # Delegation by itself never edits a note. If the user also asks
+            # to write the result, only the parent may prepare a manual review.
+            write = m.get("mode") == "agent" and wants_writeback(edit_query)
+            approval = "ask" if write else "readonly"
+            transient = not write
         need(isinstance(pages, list) and len(pages) <= 40 and all(ident(k) for k in pages))
         need(isinstance(dbs, list) and len(dbs) <= 20 and all(ident(k) for k in dbs))
         if (
@@ -364,7 +378,7 @@ def content_messages(db, u, site, m, s, *, attempt=None):
         if plan.can_write and whole and s.can_write(whole) and not plan.doc["pages"][whole].get("locked"):
             # Wording guides the model. Only the explicit layout mode narrows the tools.
             direct = not skill and not m.get("agent") and not selected
-            intent = request_kind(query, prior, thread, whole) if direct else ""
+            intent = request_kind(edit_query, prior, thread, whole) if direct else ""
             if intent == "append" and (
                 re.search(r"子页|下级页|子文档|\b(?:child|subpage)\b", query, re.I)
                 or any(
@@ -399,7 +413,7 @@ def content_messages(db, u, site, m, s, *, attempt=None):
                 page = plan.doc["pages"][whole]
                 plan.intent = intent
                 if not page.get("database") and not skill:
-                    plan.rewrite = rewrite_request(query, page["title"])
+                    plan.rewrite = rewrite_request(edit_query, page["title"])
                     if plan.rewrite:
                         plan.intent = "rewrite"
                 if plan.intent in ("append", "prepend") and (page.get("database") or not page.get("blocks")):
@@ -451,6 +465,12 @@ def content_messages(db, u, site, m, s, *, attempt=None):
             need(False, "请先选择要检索的笔记或数据库", 422)
     if plan and binding:
         plan.attach_agent(binding)
+    if plan:
+        plan.helper_count = helper_count
+        # Preserve the actual constraints even if a model paraphrases a task
+        # poorly. The serialized task below also has attachments and is private.
+        if helper_count:
+            plan.helper_request = query
     data = {"任务": query}
     if whole:
         data["当前页面ID"] = whole

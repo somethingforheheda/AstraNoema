@@ -176,6 +176,63 @@ test('public child pages need one conversation confirmation and a second tab can
     }, { mockAI: true })
   })
 
+test('direct chat delegates from plain text and the plus menu, keeps the draft and replays only progress', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const call = async (api, action, fields = {}) => {
+      const res = await fetch(base + '/api/' + api, {
+        method: 'POST', headers: authenticated, body: JSON.stringify({ action, ...fields }),
+      })
+      assert.equal(res.status, 200, action)
+      return res.json()
+    }
+    await call('ai', 'provider', {
+      name: 'fake', base: 'https://provider.example/v1', secret: 'demo-writing', models: ['quill'],
+      defaults: { chat: { model: 'quill' }, agent: { model: 'quill' } },
+    })
+    const before = await call('team', 'sync')
+    const page = await openPage(browser, base, cookie)
+    page.setDefaultTimeout(10000)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto(base + '/#/' + before.doc.home)
+    await waitForEditor(page, before.doc.home)
+    await page.locator('.bl-floating-ai').click()
+    const pane = page.locator('[data-pane=chat]')
+    const prompt = pane.locator('.bl-prompt[contenteditable=true]')
+    await prompt.fill('新建两个子代理，分别分析收益和风险，再汇总。')
+    await prompt.press('Enter')
+    const summary = pane.getByText('已汇总 2 份独立报告。', { exact: true }).first()
+    await summary.waitFor()
+    const trace = pane.locator('.bl-trace').first()
+    assert.match(await trace.locator('summary').innerText(), /2 个子代理已完成/)
+    await trace.locator('summary').click()
+    assert.equal(await trace.locator('.bl-trace-row').filter({ hasText: /子代理 \d · .*完成/ }).count(), 2)
+    assert.doesNotMatch(await pane.innerText(), /独立报告 ·|分析中|复核中/)
+    assert.equal(await pane.locator('.bl-plan').count(), 0)
+    await pane.locator('.bl-chat-collapse').click()
+    await pane.waitFor({ state: 'detached' })
+    await page.locator('.bl-floating-ai').click()
+    await summary.waitFor()
+    assert.match(await trace.locator('summary').innerText(), /2 个子代理已完成/)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await prompt.fill('分析这份方案')
+    await pane.getByRole('button', { name: '添加上下文', exact: true }).click()
+    await page.getByText('子代理协作', { exact: true }).click()
+    await page.getByText('3 个子代理', { exact: true }).click()
+    assert.match(await prompt.textContent(), /请启动 3 个临时子代理.*分析这份方案/s)
+    await prompt.press('Enter')
+    await pane.getByText('已汇总 3 份独立报告。', { exact: true }).first().waitFor()
+    const last = pane.locator('.bl-trace').last()
+    assert.match(await last.locator('summary').innerText(), /3 个子代理已完成/)
+    assert.ok(await last.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    assert.equal((await call('team', 'sync')).rev, before.rev)
+    assert.deepEqual(errors, [])
+    await page.context().close()
+  }, { mockAI: true })
+})
+
 test('the open AI pane follows a text selection without attaching the rest of the note', async () => {
   await withWorkspace(async (base, browser) => {
     const { authenticated, cookie } = await newOwner(base)
