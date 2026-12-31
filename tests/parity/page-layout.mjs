@@ -225,7 +225,7 @@ test('dashboard layout, gallery controls, widgets, responsive rendering and pers
       assert.equal(await frame.getAttribute('referrerpolicy'), 'no-referrer')
       await page.frameLocator('#scroll .widget-embed iframe').locator('h1').waitFor()
       assert.deepEqual(loads, ['https://widget.example/view'])
-      await embed.locator('.embed-bar button').click()
+      await embed.getByRole('button', { name:'关闭网页', exact:true }).click()
       assert.equal(await frame.count(), 0)
       await menu.hover()
       await menu.locator('.view-settings').click()
@@ -242,6 +242,207 @@ test('dashboard layout, gallery controls, widgets, responsive rendering and pers
       assert.equal(await grid.locator('.column > .lane-divider:visible').count(), 0)
       assert.ok(await page.locator('#scroll').evaluate((e) => e.scrollWidth <= e.clientWidth + 2))
       assert.equal((await api('sync')).doc.pages.cafe.blocks[4].views[0].presentation, false)
+      assert.deepEqual(errors, [])
+    } finally {
+      await page.context().close()
+    }
+  })
+})
+
+const embedURL = 'https://widget.example/view?layout=pink#focus'
+const automatic = (root) => root.getByRole('button', { name: '在此设备自动加载', exact: true })
+const openedWidget = (root) => root.frameLocator('iframe').getByRole('heading', { name: 'Widget example' })
+function timerLayout(pages) {
+  const timer = block('timer', 'widget', {
+    kind: 'embed', url: embedURL, height: 473, tone: 'rose', columns: 'pair', side: 1, columnWidths: [50, 50],
+  })
+  pages.cafe.blocks = [
+    block('first', 'text', { html: '开始工作', columns: 'pair', side: 0, columnWidths: [50, 50] }),
+    timer, block('copy', 'widget', { kind: 'embed', url: embedURL }), gallery('menu'),
+  ]
+  pages.second = p('second', '另一个页面', [{ ...timer, columns: undefined, side: undefined, columnWidths: undefined }])
+}
+async function editWidget(page, field, value) {
+  const widget = page.locator('#scroll .block[data-bid="timer"] .page-widget')
+  await widget.hover()
+  await widget.getByRole('button', { name: '小组件设置' }).click()
+  await page.locator('#dialog .widget-form input' + field).fill(value)
+  await saved(page, () => page.locator('#dialog .widget-form .primary').click())
+}
+
+test('auto-load is private to this page, widget and exact URL, survives reload and can be revoked', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { page, api, errors, loads } = await fixture(base, browser, timerLayout)
+    try {
+      const timer = page.locator('#scroll [data-bid=timer] .widget-embed')
+      const frame = timer.locator('iframe')
+      const copy = page.locator('#scroll [data-bid=copy] .widget-embed')
+      const state = await api('sync')
+      assert.deepEqual(loads, [])
+      await automatic(timer).click()
+      await openedWidget(timer).waitFor()
+      assert.ok(await timer.getByRole('checkbox', { name: '自动加载' }).isChecked())
+      assert.equal(await frame.getAttribute('sandbox'), 'allow-scripts')
+      assert.equal(await frame.getAttribute('referrerpolicy'), 'no-referrer')
+      assert.equal(await frame.getAttribute('credentialless'), '')
+      await page.setViewportSize({ width: 375, height: 812 })
+      assert.ok(await timer.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      if (await page.evaluate(() => CSS.supports('zoom', 'calc(100cqw / 440px)'))) {
+        assert.ok(await openedWidget(timer).evaluate(el => el.ownerDocument.documentElement.clientWidth >= 420))
+      }
+      await page.setViewportSize({ width: 1440, height: 900 })
+      const stored = await page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('bn-embed-pref:')))
+      assert.equal(stored.length, 1)
+      assert.doesNotMatch(JSON.stringify(stored), /widget\.example|layout=pink|#focus/)
+      assert.match(stored[0][1], /^\["[a-f0-9]{64}"\]$/)
+      await page.reload()
+      await waitForEditor(page, 'cafe')
+      await openedWidget(timer).waitFor()
+      assert.equal(await copy.locator('iframe').count(), 0)
+      assert.equal(loads.length, 2)
+      assert.deepEqual((await api('sync')).doc.pages.cafe, state.doc.pages.cafe)
+
+      await page.goto(base + '/#/second')
+      await waitForEditor(page, 'second')
+      await automatic(timer).waitFor()
+      assert.equal(await frame.count(), 0)
+      await page.goto(base + '/#/cafe')
+      await waitForEditor(page, 'cafe')
+      await openedWidget(timer).waitFor()
+      assert.equal(loads.length, 3)
+      await timer.getByRole('button', { name: '重新加载网页' }).click()
+      await openedWidget(timer).waitFor()
+      assert.equal(loads.length, 4)
+      await timer.getByRole('button', { name: '关闭网页并取消自动加载' }).click()
+      await page.reload()
+      await waitForEditor(page, 'cafe')
+      await automatic(timer).waitFor()
+      assert.equal(await frame.count(), 0)
+      assert.equal(loads.length, 4)
+
+      await timer.locator('.widget-load').click()
+      await openedWidget(timer).waitFor()
+      await timer.getByRole('checkbox').check()
+      await editWidget(page, '[type=url]', embedURL.replace('pink', 'blue'))
+      await automatic(timer).waitFor()
+      assert.equal(await frame.count(), 0)
+      await page.reload()
+      await waitForEditor(page, 'cafe')
+      await automatic(timer).waitFor()
+      assert.equal(loads.length, 5, 'a query change on the same host needs new consent')
+      assert.deepEqual(errors, [])
+    } finally {
+      await page.context().close()
+    }
+  })
+})
+
+test('an active widget survives a same-page redraw, but load once does not opt into future visits', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { page, errors, loads } = await fixture(base, browser, timerLayout)
+    try {
+      const timer = page.locator('#scroll [data-bid=timer] .widget-embed')
+      await timer.locator('.widget-load').click()
+      const body = openedWidget(timer)
+      await body.waitFor()
+      const supportsMove = await page.evaluate(() => typeof Element.prototype.moveBefore === 'function')
+      await body.evaluate(el => { el.dataset.elapsed = '42' })
+      await editWidget(page, '[maxlength="160"]', '专注计时')
+      await body.waitFor()
+      assert.equal(await timer.locator('iframe').getAttribute('title'), '专注计时')
+      if (supportsMove) {
+        assert.equal(await body.getAttribute('data-elapsed'), '42')
+        assert.equal(loads.length, 1)
+      }
+      await page.evaluate(() => Object.defineProperty(Element.prototype, 'moveBefore', { value: undefined, configurable: true }))
+      const before = loads.length
+      await editWidget(page, '[maxlength="160"]', '测试回退')
+      await body.waitFor()
+      assert.equal(loads.length, before + 1)
+      await page.reload()
+      await waitForEditor(page, 'cafe')
+      await automatic(timer).waitFor()
+      assert.equal(await timer.locator('iframe').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await page.context().close()
+    }
+  })
+})
+
+test('another tab can revoke auto-load and anonymous links always require a click', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { page, api, errors } = await fixture(base, browser, timerLayout)
+    const guest = await browser.newPage()
+    const tab = await page.context().newPage()
+    try {
+      const timer = (p) => p.locator('#scroll [data-bid=timer] .widget-embed')
+      await page.goto(base + '/#/second')
+      await waitForEditor(page, 'second')
+      await automatic(timer(page)).click()
+      await openedWidget(timer(page)).waitFor()
+      const saved = await page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('bn-embed-pref:')))
+      assert.equal(saved.length, 1)
+      await tab.route('https://widget.example/**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Widget example</h1>' }))
+      await tab.goto(base + '/#/second')
+      await openedWidget(timer(tab)).waitFor()
+      await timer(tab).getByRole('checkbox').uncheck()
+      await page.waitForFunction(() => document.querySelector('.embed-auto input')?.checked === false)
+      assert.equal(await timer(tab).locator('iframe').count(), 1)
+      await page.reload()
+      await waitForEditor(page, 'second')
+      await automatic(timer(page)).waitFor()
+      assert.equal(await timer(page).locator('iframe').count(), 0)
+      const share = { page: 'second', role: 1 }
+      const { scopeHash } = await api('public-preview', share)
+      await api('link', { ...share, scopeHash })
+      const code = (await api('sharing', { page: 'second' })).public.code
+      let requests = 0
+      await guest.addInitScript(entries => {
+        if (window === window.top) for (const [key, value] of entries) localStorage.setItem(key, value)
+      }, saved)
+      await guest.route('https://widget.example/**', route => {
+        requests++
+        return route.fulfill({ contentType: 'text/html', body: '<h1>Widget example</h1>' })
+      })
+      await guest.goto(base + '/s/' + code + '/#/second')
+      await waitForEditor(guest, 'second')
+      await timer(guest).locator('.widget-load').waitFor()
+      assert.equal(await automatic(timer(guest)).count(), 0)
+      assert.equal(requests, 0)
+      await timer(guest).locator('.widget-load').click()
+      await openedWidget(timer(guest)).waitFor()
+      assert.equal(requests, 1)
+      assert.equal(await timer(guest).getByRole('checkbox').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await guest.context().close()
+      await page.context().close()
+    }
+  })
+})
+
+test('blocked preferences fall back to one-time loading without breaking the embed', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { page, errors, loads } = await fixture(base, browser, timerLayout)
+    try {
+      const timer = page.locator('#scroll [data-bid=timer] .widget-embed')
+      await page.evaluate(() => {
+        const set = Storage.prototype.setItem
+        Storage.prototype.setItem = function (key, value) {
+          if (key.startsWith('bn-embed-pref:')) throw new DOMException('full', 'QuotaExceededError')
+          return set.call(this, key, value)
+        }
+      })
+      await automatic(timer).click()
+      await openedWidget(timer).waitFor()
+      assert.equal(await timer.getByRole('checkbox').isChecked(), false)
+      await page.getByText('浏览器无法保存自动加载设置', { exact: true }).waitFor()
+      await page.reload()
+      await waitForEditor(page, 'cafe')
+      await automatic(timer).waitFor()
+      assert.equal(loads.length, 1)
+      assert.equal(await timer.locator('iframe').count(), 0)
       assert.deepEqual(errors, [])
     } finally {
       await page.context().close()

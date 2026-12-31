@@ -5,6 +5,7 @@ import {setupNav,renderSidebar,syncSidebarActive,revealSidebarPage,renderBar,syn
 import {setupDB,renderDatabase,refreshDatabase,refreshRecordExcerpts} from './database.js'
 import {setupEditor,documentView,jumpTo,resetJumpReveals,repaintParagraphHistory} from './editor.js'
 import {mountOutline} from './page-outline.js'
+import {replaceWidgetView,watchEmbedPreferences} from './page-widgets.js'
 import {caret,editorMark,restoreEditorMark} from './rich.js'
 import {setupTransfer} from './transfer.js'
 import {reconcileUploads} from './media.js'
@@ -362,7 +363,7 @@ function renderPeek(){
   if(center)panel.setAttribute('aria-modal','true')
   const overlay=div('peek-overlay'+(center?' center':''),panel)
   onBackdrop(overlay,closePeek)
-  root.replaceChildren(overlay)
+  replaceWidgetView(root,overlay)
   const nextScroll=$('#peek .peek-scroll')
   if(prevTop&&nextScroll)nextScroll.scrollTop=prevTop
   if(nextScroll){
@@ -504,7 +505,7 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
       const root=h('article',{class:'doc full expanded-doc','data-doc':p.id},div('page-content',renderDatabase(p,S.expanded,true)))
       scroll.replaceChildren(root)
     }else {
-      scroll.replaceChildren(documentView(p))
+      replaceWidgetView(scroll,documentView(p))
       clearOutline=mountOutline(scroll,p,id=>{
         const current=page()
         if(sessionActive()&&current?.id===p.id&&!S.peekId&&isAccessible(current))
@@ -581,6 +582,7 @@ async function start(){
   await initialize()
   if(!sessionActive())return
   setupNav();setupDB();setupEditor();setupTransfer()
+  watchEmbedPreferences(signal)
   $('#scroll')?.addEventListener('focusout',(e:FocusEvent)=>{
     if(e.target instanceof Element&&e.target.closest('.rich,.page-title'))leavePoint(e.target)
   },{signal})

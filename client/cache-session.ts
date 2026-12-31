@@ -202,6 +202,7 @@ function clearAccountLocalStorage(token: string, user: string) {
         key.startsWith(workspacePrefix) ||
         key.startsWith(draftSpoolPrefix) ||
         key.startsWith('bn-media-pref:') ||
+        key.startsWith('bn-embed-pref:') ||
         key === 'bn-media-cleared' ||
         (key.startsWith('boundless-view-') && (!user || (key !== ownView && !key.endsWith(ownChildSuffix))))
       ) {
@@ -321,7 +322,10 @@ export function retireWorkspaceScope(scope: string, token: string, before = Infi
   const { epoch, created } = marker(key, token)
   if (created >= before) return false
   clearScopeDraftSpool(scope)
-  try { localStorage.removeItem(childViewKey(scope)) } catch { /* optional view preferences */ }
+  try {
+    localStorage.removeItem(childViewKey(scope))
+    localStorage.removeItem('bn-embed-pref:' + scope)
+  } catch { /* optional view preferences */ }
   if (epoch && !created) return true
   try {
     // A tombstone is smaller than the live lease. If the browser refuses

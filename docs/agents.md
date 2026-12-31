@@ -165,7 +165,7 @@ python3 -B boundless.py list --trash
 - `blocks` 按 `block_id` 局部更新。图片和视频的 `width` 为 12 至 100 的百分数，`align` 为 `left`、`center` 或 `right`。图片链接用 `href`，空串移除。折叠状态用 `closed`，标注图标用 `emoji`。
 - `link_database` 需要 `page_id`、`database_id`、`name`、`layout`。目标页和数据源都应在当前授权范围内。使用返回的 `block_id`、`view_id` 和上述两个 ID 调用 `update_view` 可单独调整关联视图。更新源视图时只传数据库和视图 ID。关联视图共享记录，各自保存筛选、排序和外观。
 - 创建或更新视图时可指定 `card_size`、`preview`、`fit`、`show_page_icon`、`hide_title`、`focus_x` 和 `focus_y`。`card_ratio` 支持 `auto`、`original` 及 1:4 到 5:1 的宽高比。`presentation` 可收起操作区，`show_toolbar`、`show_tabs`、`show_new`、`show_card_add`、`show_edit` 单独控制显示。展示设置不改变访问权限。`format_page` 中数据库块的 `display` 默认作用于首个视图，指定 `view_id` 可切换目标。
-- `set_widget` 指定 `page_id` 和 `kind`（`clock`、`calendar` 或 `embed`）。省略 `block_id` 会追加组件，指定已有组件 ID 会替换该组件的设置。可用 `tone`（`cream`、`rose`、`sage`、`auto`）、`height`（120 至 1200 像素）和 `caption`。仅 `embed` 需要 `url`，读者点击后连接外部 HTTPS 站点。目标站点可能禁止嵌入。
+- `set_widget` 指定 `page_id` 和 `kind`（`clock`、`calendar` 或 `embed`）。省略 `block_id` 会追加组件，指定已有组件 ID 会替换该组件的设置。可用 `tone`（`cream`、`rose`、`sage`、`auto`）、`height`（120 至 1200 像素）和 `caption`。仅 `embed` 需要 `url`。外部 HTTPS 站点默认由读者点击加载，读者也可在自己的浏览器里为单个组件开启自动加载。MCP 不设置自动加载权限。目标站点可能禁止嵌入。
 - 批量创建组件、关联视图再分栏时，可在 `lanes` 内用 `{"$from":"0.block_id"}` 引用第一步返回的块。`append_markdown` 的 `block_id` 指向本次插入的第一块。移除关联视图不会删除数据源。预演返回的临时 ID 不能直接用于正式提交。
 
 #### 带操作栏的模板页

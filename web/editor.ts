@@ -1002,7 +1002,7 @@ function blockContents(p:EditorPage,b:Block,i:number,num:number):Node|null{
     link.oncontextmenu=(e:MouseEvent)=>{stop(e);S.pageMenu?.(dest,e,true)}
     return link
   }
-  if(b.type==='widget')return pageWidget(b,p.locked?undefined:()=>{
+  if(b.type==='widget')return pageWidget(p.id,b,p.locked?undefined:()=>{
     const current=editablePageTarget(p)
     const settings=(item:Partial<Block>)=>[item.kind,item.tone,item.url,item.caption,item.height]
     const original=settings(b)

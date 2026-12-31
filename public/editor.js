@@ -1057,7 +1057,7 @@ function blockContents(p, b, i, num) {
     };
     return link;
   }
-  if (b.type === "widget") return pageWidget(b, p.locked ? void 0 : () => {
+  if (b.type === "widget") return pageWidget(p.id, b, p.locked ? void 0 : () => {
     const current = editablePageTarget(p);
     const settings = (item2) => [item2.kind, item2.tone, item2.url, item2.caption, item2.height];
     const original = settings(b);

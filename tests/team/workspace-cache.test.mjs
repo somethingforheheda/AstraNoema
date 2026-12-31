@@ -205,7 +205,13 @@ test('workspace deletion fences sleeping editors and deletes only the verified d
   const owner = await tab('x'), asleep = await tab('x'), main = await tab(''), neighbour = await tab('xy')
   const mode = Promise.withResolvers()
   const opening = tab('x', undefined, 'x', 1, mode.promise)
+  const widget = 'bn-embed-pref:' + origin + '|/w/x|owner'
+  const other = 'bn-embed-pref:' + origin + '|/w/xy|owner'
+  storage.set(widget, 'current')
+  storage.set(other, 'neighbour')
   await owner.send('workspace-delete', { confirm: 'Test' })
+  assert.equal(storage.has(widget), false)
+  assert.equal(storage.get(other), 'neighbour')
   assert.equal(storage.get('boundless-team-session'), 'owner|one')
   assert.equal(storage.get('bn-media-active'), '1')
   const scope = await owner.scopeHash('x', 'owner')

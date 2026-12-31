@@ -1,5 +1,7 @@
 import type { Block } from './types.js'
-import { L, h, div, span, btn, ib, input, select, modal, modalHead, closeModal, toast, label } from './ui.js'
+import { sha256Hex } from './backup.js'
+import { S, sessionOwner } from './state.js'
+import { L, h, div, span, btn, ib, icon, input, select, modal, modalHead, closeModal, toast, label } from './ui.js'
 
 export const widgetTypes = ['clock', 'calendar', 'embed']
 const tones = ['cream', 'sage', 'rose', 'auto']
@@ -85,8 +87,8 @@ export function widgetSettings(src: Partial<Block>, onSave: (next: Partial<Block
               div(
                 'muted',
                 L(
-                  '读者点击后才会连接该网站。部分网站限制嵌入。',
-                  'Loads only on a reader’s click. Some sites restrict embedding.',
+                  '读者可选择单次加载或在此设备自动加载。部分网站限制嵌入。',
+                  'Readers can load once or enable auto-load on their device. Some sites restrict embedding.',
                 ),
               ),
             ]
@@ -195,55 +197,166 @@ function month() {
   watch(root, draw)
   return root
 }
-function webEmbed(b: Block) {
+// An external page is a reader's decision. Never write this permission into
+// the block or store the URL (which can include private query parameters).
+function embedPreferenceKey() {
+  if (!globalThis.crypto?.subtle) return ''
+  const { team, store } = S
+  if (!team) return store ? 'bn-local-embeds:' + (store.private ? 'server' : 'browser') : ''
+  if (team.public || team.ended || !team.info.user.id) return ''
+  const workspace = (globalThis.boundlessPath || '').match(/^\/w\/[\w-]+$/)?.[0] || ''
+  return 'bn-embed-pref:' + location.origin + '|' + workspace + '|' + team.info.user.id
+}
+function readEmbeds(key: string): string[] {
+  try {
+    const items: unknown = JSON.parse(localStorage.getItem(key) || '[]')
+    if (Array.isArray(items)) return items.slice(-128).filter((s) => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s))
+  } catch { /* Private browsing may disable local storage. */ }
+  return []
+}
+
+type EmbedView = {
+  identity: string
+  owns: () => boolean
+  show: (prior?: HTMLIFrameElement) => void
+  sync: () => void
+}
+const embeds = new WeakMap<Element, EmbedView>()
+let opened = false
+
+export function watchEmbedPreferences(signal: AbortSignal) {
+  window.addEventListener('storage', (event) => {
+    if (!opened || (event.key !== null && event.key !== embedPreferenceKey())) return
+    for (const el of document.querySelectorAll('.widget-embed')) embeds.get(el)?.sync()
+  }, { signal })
+}
+
+// Detaching an iframe resets its browsing context, including a running timer.
+// Move only a matching, already open frame between connected copies of the
+// same view. Older browsers can still restore it without a second click.
+export function replaceWidgetView(root: HTMLElement, next: HTMLElement) {
+  const frames = opened && root.querySelectorAll<HTMLIFrameElement>('.widget-embed > iframe')
+  if (!frames || !frames.length) return root.replaceChildren(next)
+  const prior = new Map<string, HTMLIFrameElement>()
+  for (const frame of frames) {
+    const state = embeds.get(frame.parentElement!)
+    if (state?.owns()) prior.set(state.identity, frame)
+  }
+  const previous = Array.from(root.childNodes)
+  root.append(next)
+  for (const box of next.querySelectorAll('.widget-embed')) {
+    const state = embeds.get(box)
+    const frame = state && prior.get(state.identity)
+    if (state && frame) {
+      prior.delete(state.identity)
+      state.show(frame)
+    }
+  }
+  for (const node of previous) node.remove()
+}
+
+function webEmbed(pageId: string, b: Block) {
   const url = widgetURL(b.url)
   if (!url) return div('widget-invalid', L('无效的外部网页地址', 'Invalid external URL'))
   const host = new URL(url).hostname
   const box = div('widget-embed')
+  const key = embedPreferenceKey()
+  const owns = sessionOwner()
+  const identity = JSON.stringify([key, pageId, b.id, url])
+  const active = () => box.isConnected && owns() && (S.pageId === pageId || S.peekId === pageId)
+  let token = ''
+  let touched = false
   const open = h(
     'a',
     {
-      class: 'btn small',
+      class: 'btn small embed-open',
       href: url,
       target: '_blank',
       rel: 'noopener noreferrer',
       referrerpolicy: 'no-referrer',
+      'aria-label': L('新窗口打开', 'Open separately'),
     },
-    L('新窗口打开', 'Open separately'),
+    icon('external', 15),
+    span('', L('新窗口打开', 'Open separately')),
   )
-  const load = btn(
-    'external',
-    L('加载网页', 'Load page'),
-    () => {
-      // No same-origin, popups, form submission or parent navigation.
-      const frame = document.createElement('iframe')
-      frame.setAttribute('sandbox', 'allow-scripts')
-      frame.setAttribute(
-        'allow',
-        "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; clipboard-read 'none'; clipboard-write 'none'",
-      )
-      frame.setAttribute('credentialless', '')
-      frame.referrerPolicy = 'no-referrer'
-      frame.title = b.caption || host
-      frame.src = url
-      box.replaceChildren(
-        div('embed-bar', span('truncate', host), open, ib('x', L('关闭网页', 'Close page'), reset, 'tiny')),
-        frame,
-      )
-    },
-    'btn widget-load',
-  )
-  function reset() {
-    box.replaceChildren(div('embed-consent', h('strong', '', host), load, open))
+  const load = btn('external', L('加载网页', 'Load page'), () => show(), 'btn widget-load')
+  const always = btn(null, L('在此设备自动加载', 'Always load on this device'), () => {
+    remember(true)
+    show()
+  }, 'btn small embed-always', L('仅此账号和当前浏览器，此组件换地址后需重新允许', 'Only for this account, browser and widget address'))
+  const auto = h('input', { type: 'checkbox' })
+  auto.onchange = () => remember(auto.checked)
+  const option = h('label', { class: 'embed-auto', 'data-tip': L('仅在此设备自动加载此网页', 'Automatically load this page on this device') },
+    auto, L('自动加载', 'Auto-load'))
+  const reload = ib('refresh', L('重新加载网页', 'Reload page'), () => show(), 'tiny', 15)
+  const close = ib('x', L('关闭网页', 'Close page'), () => {
+    if (auto.checked) remember(false)
+    reset()
+  }, 'tiny')
+  function sync() {
+    auto.checked = !!token && readEmbeds(key).includes(token)
+    close.dataset.tip = auto.checked ? L('关闭网页并取消自动加载', 'Close and turn off auto-load') : L('关闭网页', 'Close page')
+    close.setAttribute('aria-label', close.dataset.tip)
   }
+  function remember(on: boolean) {
+    if (!active() || !key || !token) return
+    const saved = readEmbeds(key).filter((id) => id !== token)
+    if (on) saved.push(token)
+    try {
+      if (saved.length) localStorage.setItem(key, JSON.stringify(saved.slice(-128)))
+      else localStorage.removeItem(key)
+    } catch { /* Read back the actual setting before updating the control. */ }
+    sync()
+    if (auto.checked !== on) toast(L('浏览器无法保存自动加载设置', 'The browser could not save your auto-load setting'))
+  }
+  function show(prior?: HTMLIFrameElement) {
+    if (!active()) return
+    opened = true
+    touched = true
+    box.replaceChildren(div('embed-bar', span('truncate', host), key ? option : null, reload, open, close))
+    const title = b.caption || host
+    if (prior && box.moveBefore) {
+      try {
+        box.moveBefore(prior, null)
+        prior.title = title
+        return
+      } catch { /* Fall through to a fresh frame if preservation isn't available. */ }
+    }
+    // No same-origin, popups, form submission or parent navigation.
+    const frame = document.createElement('iframe')
+    frame.setAttribute('sandbox', 'allow-scripts')
+    frame.setAttribute('allow', "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; clipboard-read 'none'; clipboard-write 'none'")
+    frame.setAttribute('credentialless', '')
+    frame.referrerPolicy = 'no-referrer'
+    frame.title = title
+    frame.src = url
+    box.append(frame)
+  }
+  function reset() {
+    box.replaceChildren(div('embed-consent', h('strong', '', host), load, key ? always : null, open))
+  }
+  embeds.set(box, { identity, owns, show, sync })
   reset()
+  if (key) {
+    always.disabled = auto.disabled = true
+    void sha256Hex(new TextEncoder().encode(identity).buffer).then((hash) => {
+      if (!active()) return
+      token = hash
+      always.disabled = auto.disabled = false
+      sync()
+      if (!touched && auto.checked) show()
+    }).catch(() => {
+      always.remove()
+      option.remove()
+    })
+  }
   return box
 }
-export function pageWidget(b: Block, edit?: () => void) {
+export function pageWidget(pageId: string, b: Block, edit?: () => void) {
   const tone = tones.includes(b.tone || '') ? b.tone : 'cream'
   const body = div(
     'widget-body tone-' + tone,
-    b.kind === 'clock' ? clock() : b.kind === 'calendar' ? month() : webEmbed(b),
+    b.kind === 'clock' ? clock() : b.kind === 'calendar' ? month() : webEmbed(pageId, b),
   )
   if (typeof b.height === 'number' && Number.isFinite(b.height))
     body.style.height = Math.max(120, Math.min(1200, b.height)) + 'px'
