@@ -666,7 +666,7 @@ def prefs(site, db, u, cmd, m):
                 need(v in ("ask", "readonly"))
                 previous[which] = v
                 continue
-            if which == "botRooms":
+            if which in ("botRooms", "sharedRoomReplies"):
                 need(u.member and type(v) is bool, "请确认 AI 群聊设置", 422)
                 previous[which] = v
                 continue

@@ -7,7 +7,7 @@ import { newOwner, openPage, withWorkspace } from './browser.mjs'
 const button = (root, name) => root.getByRole('button', { name, exact: true })
 const text = (root, name) => root.getByText(name, { exact: true })
 
-function conversation(run, { shared = false } = {}) {
+function conversation(run, { shared = false, peerName = '阿信' } = {}) {
   return withWorkspace(
     async (base, browser) => {
       const owner = await newOwner(base)
@@ -37,7 +37,7 @@ function conversation(run, { shared = false } = {}) {
           invite: code,
           username: 'other',
           password: randomUUID(),
-          name: '阿信',
+          name: peerName,
         })
         other = r.headers.getSetCookie()[0].split(';')[0]
         const peer = { ...owner.headers, Cookie: other }
@@ -74,7 +74,7 @@ function conversation(run, { shared = false } = {}) {
   )
 }
 
-test('group IM delivers rapid posts to a peer before the first answer and resets the options per message', () =>
+test('group IM delivers rapid posts before any answer and only invites explicit recipients', () =>
   conversation(
     async ({ ai, open, other, history }) => {
       const { page, pane, box, btn } = await open()
@@ -90,15 +90,12 @@ test('group IM delivers rapid posts to a peer before the first answer and resets
         await route.continue()
       })
       try {
-        await box.fill('@全员 给个意见')
-        await btn('发言设置').click()
-        await page.getByLabel('追加汇总').check()
+        await box.fill('给个意见，@策划 @审阅 帮忙看看')
         await box.press('Enter')
         await btn('停止').waitFor()
         assert.equal(await box.inputValue(), '')
         assert.ok((await box.isEditable()) && (await btn('发送').isVisible()))
-        assert.equal(await page.getByLabel('追加汇总').isChecked(), false)
-        await text(peer.pane, '@全员 给个意见').waitFor()
+        await text(peer.pane, '给个意见，@策划 @审阅 帮忙看看').waitFor()
         await box.fill('@审')
         await page.getByRole('option', { name: /审阅/ }).waitFor()
         await box.press('Tab')
@@ -114,18 +111,17 @@ test('group IM delivers rapid posts to a peer before the first answer and resets
         assert.equal(first.length, 3)
         assert.deepEqual(
           first.map(m => m.target),
-          ['all', 'bot-reviewer', 'human'],
+          [['bot-analyst', 'bot-reviewer'], 'bot-reviewer', 'human'],
         )
-        assert.equal(first[0].summarize, true)
-        assert.equal(first[1].summarize, false)
+        assert.ok(first.every(m => !('turns' in m) && !('summarize' in m)))
         assert.equal(requests.length, 1)
         await btn('全部群聊').click()
         await page.locator('.bl-room-link').filter({ hasText: '小组' }).click()
         await box.waitFor()
         assert.equal(await box.inputValue(), '保留这份草稿')
         wait.resolve()
-        await peer.pane.locator('.bl-room-message').nth(3).waitFor()
-        await pane.locator('.bl-room-message').nth(3).waitFor()
+        await peer.pane.locator('.bl-room-message').nth(2).waitFor()
+        await pane.locator('.bl-room-message').nth(2).waitFor()
         const messages = (await history()).messages
         assert.equal(requests.length, 2)
         assert.deepEqual(
@@ -134,9 +130,9 @@ test('group IM delivers rapid posts to a peer before the first answer and resets
         )
         assert.deepEqual(
           messages.slice(3).map(m => m.source),
-          [first[0].key, first[0].key, first[0].key, first[1].key],
+          [first[0].key, first[0].key, first[1].key],
         )
-        assert.equal((await ai('settings')).usage, 4)
+        assert.equal((await ai('settings')).usage, 3)
         assert.equal(await pane.locator('.bl-room-question').count(), 2)
         assert.equal(await box.inputValue(), '保留这份草稿')
       } finally {
@@ -211,9 +207,9 @@ test('group IM supports Chinese composition, multiline text, emoji, quote menus,
     await page.getByRole('listbox', { name: '点名成员' }).waitFor()
     await box.press('Escape')
     assert.equal(await box.inputValue(), '@')
-    await btn('发言设置').click()
-    await page.keyboard.press('Escape')
-    await page.getByLabel('追加汇总').waitFor({ state: 'hidden' })
+    assert.equal(await btn('发言设置').count(), 0)
+    assert.equal(await page.getByLabel('追加汇总').count(), 0)
+    assert.equal(await pane.getByRole('combobox').count(), 0)
     await box.fill('@')
     await box.press('ArrowDown')
     await box.press('Enter')
@@ -381,7 +377,8 @@ test('group IM preserves unacknowledged text for review when the audience change
         await text(pane, '群设置已变更，请核对后重新发送').waitFor()
         assert.equal(await btn('重试发送').count(), 0)
         assert.equal(await box.inputValue(), '新草稿')
-        assert.match(await pane.getByRole('combobox', { name: '发言人' }).innerText(), /只发消息/)
+        assert.equal(await pane.getByRole('combobox').count(), 0)
+        assert.equal(await pane.locator('.bl-room-tools .bl-sub').isVisible(), false)
         hold.resolve()
         await btn('重新编辑').click()
         assert.equal(await box.inputValue(), '新草稿\n只想跟原来的成员说')
@@ -393,4 +390,148 @@ test('group IM preserves unacknowledged text for review when the audience change
       }
     },
     { shared: true },
+  ))
+
+test('group IM opens inline suggestions at the real caret and only sends current mentions', () =>
+  conversation(
+    async ({ ai, open, history }) => {
+      const { page, pane, box, btn } = await open()
+      const list = pane.getByRole('listbox', { name: '点名成员' })
+      const choose = name => list.getByRole('option', { name })
+      await box.click()
+      await box.press('Shift+Digit2')
+      await list.waitFor()
+      assert.equal(await list.getByRole('option').count(), 3)
+      assert.equal(await list.getByText(/负责人|全员|汇总|自动/).count(), 0)
+      await box.press('Escape')
+      await box.fill('请看，')
+      await box.press('Shift+Digit2')
+      await list.waitFor()
+      await page.keyboard.insertText('审')
+      await choose(/审阅/).click()
+      assert.equal(await box.inputValue(), '请看，@审阅 ')
+      await page.keyboard.insertText('帮忙核对')
+      const post = page.waitForRequest(r => r.url().endsWith('/api/ai') && r.postDataJSON().action === 'room-post')
+      await box.press('Enter')
+      const sent = (await post).postDataJSON()
+      assert.equal(sent.target, 'bot-reviewer')
+      assert.ok(!('turns' in sent) && !('summarize' in sent))
+      await pane.locator('.bl-room-message').waitFor()
+      assert.deepEqual(await pane.locator('.bl-room-question .bl-room-tag').allInnerTexts(), ['@审阅'])
+      assert.equal((await history()).messages.at(-1).bot, 'bot-reviewer')
+      await box.fill('我想问这个想法怎么样？')
+      await box.evaluate(el => el.setSelectionRange(3, 3))
+      await box.dispatchEvent('compositionstart')
+      await page.keyboard.insertText('＠')
+      await box.dispatchEvent('compositionend', { data: '＠' })
+      await list.waitFor()
+      await box.press('Tab')
+      assert.equal(await box.inputValue(), '我想问@策划 这个想法怎么样？')
+      await box.evaluate(el => el.setSelectionRange(3, 7))
+      await box.press('Backspace')
+      assert.equal(await box.inputValue(), '我想问这个想法怎么样？')
+      await box.press('Enter')
+      await pane
+        .locator('.bl-room-question')
+        .nth(1)
+        .locator('.bl-room-delivery:empty')
+        .waitFor({ state: 'attached' })
+      assert.equal((await history()).messages.at(-1).target, 'human')
+      await box.fill('AI2')
+      await box.press('Shift+Digit2')
+      await choose(/策划/).click()
+      assert.equal(await box.inputValue(), 'AI2 @策划 ')
+      // Back across the delimiter and both Chinese characters to the @.
+      for (let i = 0; i < 3; i++) await box.press('ArrowLeft')
+      await list.waitFor()
+      await choose(/审阅/).click()
+      await page.keyboard.insertText('确认')
+      assert.equal(await box.inputValue(), 'AI2 @审阅 确认')
+      await box.fill('联系 lin.test@example.org')
+      assert.equal(await list.isVisible(), false)
+      await box.fill('麻烦@')
+      await list.waitFor()
+      await box.press('Escape')
+      assert.equal(await list.isVisible(), false)
+      await btn('点名成员').click()
+      await choose(/阿信/).click()
+      assert.equal(await box.inputValue(), '麻烦@阿信 ')
+      await page.keyboard.insertText('和@审阅，看看是否可行。')
+      await box.press('Enter')
+      await pane.locator('.bl-room-message').nth(1).waitFor()
+      const data = (await history()).messages
+      assert.deepEqual(
+        data.map(m => m.target ?? m.bot),
+        ['bot-reviewer', 'bot-reviewer', 'human', 'bot-reviewer', 'bot-reviewer'],
+      )
+      assert.equal((await ai('settings')).usage, 2)
+      assert.equal(await pane.locator('.bl-room-question').last().locator('.bl-room-tag').count(), 2)
+      await btn('群设置').click()
+      assert.equal(await page.getByText(/选择负责人|负责人汇总|按选择顺序发言|自动选人/).count(), 0)
+    },
+    { shared: true },
+  ))
+
+test('group IM compact mention list supports touch selection and a personal opt-in for unaddressed shared text', () =>
+  conversation(
+    async ({ ai, open, other, history }) => {
+      const { page, box, pane, btn, say } = await open()
+      await page.setViewportSize({ width: 360, height: 690 })
+      const peer = await open(other)
+      await box.fill('这条给同事@')
+      const list = pane.getByRole('listbox', { name: '点名成员' })
+      await list.getByRole('option', { name: /阿信/ }).click()
+      await page.keyboard.insertText('看一下')
+      await btn('发送').click()
+      await text(peer.pane, '这条给同事@阿信 看一下').waitFor()
+      assert.equal(await peer.pane.locator('.bl-room-tag').innerText(), '@阿信')
+      assert.equal((await ai('settings')).usage, 0)
+      await btn('AI 群聊设置').click()
+      const opt = page.getByLabel('让 Bot 在多人群里也能主动接我的话')
+      await opt.waitFor()
+      assert.ok(!(await opt.isChecked()))
+      const changed = page.waitForResponse(
+        r => r.url().endsWith('/api/ai') && r.request().postDataJSON().action === 'prefs',
+      )
+      await opt.check()
+      assert.equal((await changed).status(), 200)
+      await page.keyboard.press('Escape')
+      await say('对这个安排有什么建议？')
+      await text(pane, '已保存 · 本次 2 次模型调用').waitFor()
+      await say('我想再问问@阿信 怎么样')
+      await text(peer.pane, '我想再问问@阿信 怎么样').waitFor()
+      const messages = (await history()).messages
+      assert.equal(messages[1].target, 'natural')
+      assert.equal(messages.at(-1).target, 'human')
+      assert.equal((await ai('settings')).usage, 2)
+      assert.equal(await pane.locator('.bl-room-message').count(), 2)
+      assert.ok(await pane.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    },
+    { shared: true },
+  ))
+
+test('group IM distinguishes a Bot and a human with the same display name on both sides', () =>
+  conversation(
+    async ({ ai, open, other, history }) => {
+      const { page, box, pane, say } = await open()
+      const peer = await open(other)
+      await say('我想问@策划 你觉得呢？')
+      await text(peer.pane, '我想问@策划 你觉得呢？').waitFor()
+      assert.equal((await ai('settings')).usage, 0)
+      await box.fill('再问问@策')
+      const list = pane.getByRole('listbox', { name: '点名成员' })
+      assert.equal(await list.getByRole('option').count(), 2)
+      await list.getByRole('option', { name: /Bot/ }).click()
+      assert.equal(await box.inputValue(), '再问问@策划（Bot） ')
+      await page.keyboard.insertText('你的意见呢？')
+      await box.press('Enter')
+      await peer.pane.locator('.bl-room-message').waitFor()
+      assert.deepEqual(await peer.pane.locator('.bl-room-tag').allInnerTexts(), ['@策划', '@策划（Bot）'])
+      assert.deepEqual(
+        (await history()).messages.map(m => m.target ?? m.bot),
+        ['human', 'bot-analyst', 'bot-analyst'],
+      )
+      assert.equal((await ai('settings')).usage, 1)
+    },
+    { shared: true, peerName: '策划' },
   ))

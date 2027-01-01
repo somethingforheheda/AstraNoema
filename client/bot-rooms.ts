@@ -12,7 +12,7 @@ import type { Persona } from './chat-input'
 import { ai, Issue, type Person } from './net'
 import { agentEditor } from './tasks'
 import { inboxLine, type Preview, type Room } from './room-session'
-import { action, badge, button, check, chooser, flex, quiet, row, stack, sub } from './widgets'
+import { action, badge, button, check, flex, quiet, row, stack, sub } from './widgets'
 
 export type View = {
   pane: HTMLElement
@@ -160,9 +160,7 @@ export function editRoom(view: View, room?: Room, cancel: () => void = () => wel
   heading.textContent = room ? '群设置' : '新建群聊'
   const name = input(room?.name || '', '例如，产品评审组', null, { maxLength: 60, 'aria-label': '群名称' })
   const chosen = new Set(room?.members ?? ['bot-analyst', 'bot-reviewer'])
-  let leader = room?.leader || 'bot-analyst'
   const rows = stack()
-  const lead = div('')
   const count = sub('')
   const warning = sub('')
   const self = S.team.info.user.id
@@ -198,7 +196,7 @@ export function editRoom(view: View, room?: Room, cancel: () => void = () => wel
       h('strong', '', '为定制 Bot 设置群内职责'),
       sub('群成员可以看到 Bot 名称、头像和这里填写的职责。私人指令和模型配置只对你可见。'),
       ...custom.map(bot => field(bot.name + '的群内职责',
-        input(roles.get(bot.id) || '', '例如，复核每项预算和合计金额', text => roles.set(bot.id, text),
+        input(roles.get(bot.id) || '', '例如，只在有人讨论预算时核对金额', text => roles.set(bot.id, text),
           {maxLength:500, 'aria-label':bot.name + '的群内职责'}))),
     ] : []))
     publicRoles.hidden = !publicRoles.childElementCount
@@ -224,7 +222,7 @@ export function editRoom(view: View, room?: Room, cancel: () => void = () => wel
     const submit = async () => {
       if (!live() || !save.isConnected) return
       const result = await ai<{id: string}>('room-save', {
-        id: room?.id, expected: room?.edited, name: name.value.trim(), members: [...chosen], leader,
+        id: room?.id, expected: room?.edited, name: name.value.trim(), members: [...chosen],
         humans: [...humans], roles: duties, shareHistory: sharing,
       }, signal)
       if (live()) chatPage(result.id)
@@ -239,8 +237,7 @@ export function editRoom(view: View, room?: Room, cancel: () => void = () => wel
     const missing = [...chosen].filter(id => !bots.some(b => b.id === id))
     for (const id of missing) chosen.delete(id)
     if (missing.length) warning.textContent = '有 Bot 已不可用，请检查成员后再保存。'
-    if (!chosen.has(leader)) leader = [...chosen][0] || ''
-    count.textContent = '已选 ' + chosen.size + ' / 5 · 按选择顺序发言'
+    count.textContent = '已选 ' + chosen.size + ' / 5'
     drawRoles()
     save.disabled = chosen.size < 2
     rows.replaceChildren(...bots.map(bot => {
@@ -248,7 +245,7 @@ export function editRoom(view: View, room?: Room, cancel: () => void = () => wel
       const toggle = btn(null, [
         face(bot.avatar, 38), flex(div('truncate', bot.name), sub(botNote(bot))),
         span({ class: 'bl-room-tick', 'aria-hidden': 'true' },
-          selected ? String([...chosen].indexOf(bot.id) + 1) : null),
+          selected ? icon('check', 13) : null),
       ], () => {
         if (selected) chosen.delete(bot.id)
         else if (chosen.size === 5) return toast('一个群最多 5 位 Bot')
@@ -259,11 +256,6 @@ export function editRoom(view: View, room?: Room, cancel: () => void = () => wel
       toggle.setAttribute('aria-pressed', String(selected))
       return toggle
     }))
-    const selected = [...chosen].map(id => bots.find(b => b.id === id)).filter((b): b is Bot => !!b)
-    lead.replaceChildren(...(selected.length ? [
-      field('负责人', chooser(selected.map(b => [b.id, b.name]), leader, v => { leader = v }, '选择负责人')),
-      sub('自动选人时，由负责人的模型决定谁发言。也可以指定负责人汇总。'),
-    ] : []))
   }
   const add = () => editBot(view, bot => {
     if ('trigger' in bot && bot.trigger === 'manual' && chosen.size < 5) chosen.add(bot.id)
@@ -286,7 +278,7 @@ export function editRoom(view: View, room?: Room, cancel: () => void = () => wel
         ...(people.length > 6 ? [find] : []), roster,
       ] : [sub('暂无可邀请的成员，可以先与 Bot 讨论，之后在群设置中邀请。')]),
       row(h('strong', '', '选择 Bot'), count, grow(), quiet('定制 Bot', add, 'plus')),
-      rows, warning, publicRoles, lead, sub('选择 2 至 5 位 Bot。发言时会提供近期群消息。')),
+      rows, warning, publicRoles, sub('选择 2 至 5 位 Bot。可以在背景里写明适合它接话的场合。')),
   )
   bottom.replaceChildren(row(...(room ? [quiet('删除群聊', remove, 'trash')] : []), grow(),
     quiet('取消', cancel), save))

@@ -130,7 +130,7 @@ jobs:
             tests/team/test_maintenance.py::test_worker_exposes_only_expected_routes_in_existing_workspaces \
             tests/team/test_calendar_feed.py \
             tests/team/rust_wire.py::test_shared_room_membership_with_separate_worker \
-            tests/team/rust_wire.py::test_room_with_private_worker_keeps_each_speaker_and_meters_the_summary \
+            tests/team/rust_wire.py::test_private_worker_addresses_only_mentioned_bots_without_a_summary \
             tests/team/rust_wire.py::test_worker_sees_live_edits_and_notifies_on_commit \
             tests/team/test_ai.py::test_plan_undo_cannot_overwrite_a_later_edit \
             tests/team/test_proposal_contract.py::test_two_tabs_concurrent_approve_same_plan_applies_once

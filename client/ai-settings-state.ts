@@ -9,6 +9,7 @@ export type RoomSummary = {id:string; name:string; owner:string; host:string; ro
 export type RoomBot = {name: string; avatar?: string; description?: string}
 type Defaults = Record<string, unknown> & {
   botRooms?: boolean
+  sharedRoomReplies?: boolean
   agent?: ChatModel
   chat?: ChatModel
   dailyLimit?: number

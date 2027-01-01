@@ -2,6 +2,7 @@
 import { S } from '../public/state.js'
 import { btn, confirmAction, copyText, div, grow, h, ib, icon, item, pop, span, toast } from '../public/ui.js'
 import { face } from './agent-ui'
+import { mentions } from './room-mentions'
 import { richAnswer } from './answer'
 import { editRoom, watch, type View } from './bot-rooms'
 import { chatPage } from './chat'
@@ -98,10 +99,10 @@ function members(view: View, session: RoomSession, composer: Composer, signal: A
   for (const b of room.bots) {
     const button = btn(
       null,
-      [face(b.avatar, 30), span('truncate', b.name), grow(), badge(b.id === room.leader ? '负责人' : 'Bot')],
+      [face(b.avatar, 30), span('truncate', b.name), grow(), badge('Bot')],
       () => {
         narrow()
-        composer.choose(b.id)
+        composer.mentionPerson(b.name, b.id)
       },
       'bl-room-contact',
     )
@@ -209,14 +210,17 @@ function messageRow(
     )
   if (msg.bot) bubble.append(richAnswer(msg.text))
   else {
-    const target = msg.target === 'all' ? '全员' : room.bots.find(b => b.id === msg.target)?.name
-    const mention = msg.text.match(/^[@＠][^\s,，。:：、!！?？@＠]+/)
+    const tags = mentions(msg.text, composer.members)
     const text = div('bl-room-text')
-    if (mention) text.append(span('bl-room-tag', mention[0]), msg.text.slice(mention[0].length))
-    else {
-      if (target && !quote) text.append(span('bl-room-tag', '@' + target + ' '))
-      text.append(msg.text)
+    const legacy = msg.target === 'all' ? '全员' : room.bots.find(b => b.id === msg.target)?.name
+    if (legacy && !quote && !tags.length && !/^[@＠]/.test(msg.text))
+      text.append(span('bl-room-tag', '@' + legacy + ' '))
+    let offset = 0
+    for (const tag of tags) {
+      text.append(msg.text.slice(offset, tag.from), span('bl-room-tag', msg.text.slice(tag.from, tag.to)))
+      offset = tag.to
     }
+    text.append(msg.text.slice(offset))
     bubble.append(text)
   }
   const line = div('bl-room-line ' + (self ? 'bl-room-question' : msg.bot ? 'bl-room-message' : 'bl-room-person'))
@@ -250,13 +254,7 @@ function messageRow(
   }
   if (!self)
     column.append(
-      div(
-        'bl-room-byline',
-        h('strong', 'truncate', msg.name),
-        msg.bot ? badge(msg.summary ? '负责人汇总' : 'Bot') : null,
-        msg.turn && msg.turn > 1 ? sub('第 ' + msg.turn + ' 轮') : null,
-        sub(time(msg.at)),
-      ),
+      div('bl-room-byline', h('strong', 'truncate', msg.name), msg.bot ? badge('Bot') : null, sub(time(msg.at))),
     )
   const status = div('bl-room-delivery')
   column.append(bubble, status)
@@ -363,7 +361,7 @@ export function discussion(view: View, initial: Room) {
     sub(
       initial.shared
         ? '发消息和群成员聊天，输入 @ 邀请 Bot 参与。'
-        : '输入 @ 点名，或直接发消息让合适的 Bot 来回答。',
+        : '输入 @ 点名，或直接发消息。Bot 会按自己的背景决定是否接话。',
     ),
   )
   const bar = div({ class: 'bl-room-status', role: 'status' })
@@ -483,7 +481,7 @@ export function discussion(view: View, initial: Room) {
         face(voice.avatar, 34),
         div(
           'bl-room-column',
-          div('bl-room-byline', h('strong', 'truncate', voice.name), badge(voice.summary ? '负责人汇总' : 'Bot')),
+          div('bl-room-byline', h('strong', 'truncate', voice.name), badge('Bot')),
           div('bl-room-bubble', div('bl-room-dots', span(), span(), span()), chunk),
         ),
       )
@@ -498,11 +496,13 @@ export function discussion(view: View, initial: Room) {
       if (tail) chunk.scrollTop = chunk.scrollHeight
     }
     const label = voice
-      ? voice.name + (voice.summary ? '正在汇总' : '正在输入…')
+      ? voice.name + '正在输入…'
       : job
         ? job.state === 'waiting'
-          ? '等待发言人'
-          : '正在准备回复…'
+          ? '等待回复'
+          : job.intent.target === 'natural'
+            ? '消息已送达'
+            : '正在准备回复…'
         : session.notice
     const key = label + (job?.nonce || '')
     if (key === lastStatus) return

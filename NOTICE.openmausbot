@@ -1,13 +1,13 @@
 OpenMausBot
 Copyright 2026 Supamaus Software Private Limited and OpenMausBot contributors
 
-The routing and round logic in room_routing.py is adapted from
-server/decider/room-routing.ts and server/room-round-turns.ts at
+The group context and mention logic in room_routing.py is adapted from
+server/decider/room-routing.ts at
 https://github.com/milind-soni/OpenMausBot/tree/f85029a0e2c635cf3162be4a859484def4d30f59
 under the Apache License, Version 2.0.
 
 Modifications by Boundless contributors: Python port, local model gateway,
-validated roster, explicit mentions, coordinator fallback and request budgets.
+validated roster, inline mentions and independent role-based participation.
 
 
                                  Apache License

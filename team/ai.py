@@ -858,7 +858,7 @@ async def endpoint(r):
             if cmd == "generate":
                 kind = m.get("mode", "writing")
                 if kind == "room":
-                    turn = bot_rooms.Round(site, db, u, m, r.headers.get("x-boundless-run"))
+                    turn = bot_rooms.RoomReply(site, db, u, m, r.headers.get("x-boundless-run"))
                     return StreamingResponse(
                         turn.execute(r), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"},
                     )

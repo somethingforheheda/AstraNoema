@@ -231,7 +231,7 @@ def deliver(site, db, room, u, m, msg):
     prior = receipt(db, room, u, nonce)
     if prior:
         original, = site.open(prior["data"])
-        need(all(original.get(k) == msg.get(k) for k in ("text", "quote", "target", "turns", "summarize")),
+        need(all(original.get(k) == msg.get(k) for k in ("text", "quote", "target")),
              "这一消息编号已经使用", 409)
         result = dict(id=room["id"], messages=[original], edited=prior["stamp"],
                       attempts=prior["attempts"], answered=bool(prior["answered"]))
@@ -256,7 +256,11 @@ def claim(db, room, u, nonce, attempt):
     need(row.rowcount, "这条消息已经请求过回复，请检查最新群消息", 409)
 
 
-def answer(site, db, room, u, nonce, msg, since):
+def mark_answered(db, room, u, nonce):
     db.execute("UPDATE ai_room_sends SET answered=1 WHERE room=? AND user=? AND nonce=?",
                (room["id"], u.id, nonce))
+
+
+def answer(site, db, room, u, nonce, msg, since):
+    mark_answered(db, room, u, nonce)
     return append(site, db, room, [msg], since)

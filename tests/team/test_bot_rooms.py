@@ -32,40 +32,26 @@ def read(client, room):
     return request(client, "room-get", id=room["id"])
 
 
-@pytest.mark.parametrize("choice, confidence, result", [
-    ("edit", 0.6, (["edit"], "member")),
-    ("__everyone__", 0.93, (["data", "edit"], "everyone")),
-    ("edit", 0.59, (["data"], "fallback")),
-    ("outside", 0.99, (["data"], "fallback")),
-    ("edit", True, (["data"], "fallback")),
-    ("edit", 1.01, (["data"], "fallback")),
-    ("edit", float("nan"), (["data"], "fallback")),
+@pytest.mark.parametrize("target", [
+    [], ["data", "data"], ["data", "absent"], {"user": "data"}, [None], "summary", "all",
 ])
-def test_room_route_requires_a_confident_active_member(choice, confidence, result):
-    assert route.decide(json.dumps({"choice": choice, "pTop": confidence}), ["data", "edit"], "data") == result
+def test_only_explicit_room_members_can_be_addressed(target):
+    with pytest.raises(Problem) as exc:
+        route.recipients(target, ["data", "edit"])
+    assert exc.value.status == 422
 
 
-def test_room_context_and_mentions():
-    members = [dict(id="data", name="数据", description="计算"), dict(id="edit", name="编辑", description="校对")]
+def test_room_context_and_inline_mentions():
+    members = [dict(id="data", name="数据"), dict(id="edit", name="编辑")]
     recent = [{"name": "我", "text": "X" * 600} for _ in range(15)]
-    view = route.routing_request("会议", members, recent, "新问题", "甲", ["甲", "乙"])
-    assert len(view["state"]["recent_messages"]) == 11
-    assert len(view["state"]["recent_messages"][0]["text"]) == 500
-    assert route.mentions("＠编辑， @数据 @编辑 检查", members) == ["edit", "data"]
-    assert route.mentions("@所有人 核对", members) == ["data", "edit"]
-    assert route.mentions("引用的 @编辑 不点名", members) == []
+    lines = route.recent_lines(recent)
+    assert len(lines) == 11 and len(lines[0]["text"]) == 500
+    assert route.mentions("请问＠编辑，麻烦@数据 @编辑 检查", members) == ["edit", "data"]
+    assert route.mentions("hello@编辑.com", members) == []
+    assert route.mentions("找 @编辑 看看", members) == ["edit"]
     with pytest.raises(Problem):
         route.mentions("@编辑部 看一下", members)
-    assert route.decide("invalid", ["data", "edit"], "edit") == (["edit"], "fallback")
-    assert list(route.round_passes(["data", "edit"], 2)) == [(1, "data"), (1, "edit"), (2, "data"), (2, "edit")]
-
-
-def test_only_highlight_a_complete_sequence_of_requested_rounds():
-    assert route.turn_request("三轮。第一轮提出，第二轮检验，第三轮定稿。", 2, 3) == "检验"
-    assert route.turn_request("Round 1: Check. Round 2: Sum.", 1, 2) == "Check"
-    assert route.turn_request("第1轮：列出想法。第2轮：最终意见", 2, 2) == "最终意见"
-    for ambiguous in ("上一年的第一轮活动，第二轮活动", "第一轮提问", "第二轮说话，第一轮回顾"):
-        assert not route.turn_request(ambiguous, 1, 2)
+    assert route.recipients(["edit", "data"], {"data", "edit"}) == ["edit", "data"]
 
 
 def test_rooms_opt_in_owner_scoped_and_not_private_chat_history(models):
@@ -92,25 +78,24 @@ def test_rooms_opt_in_owner_scoped_and_not_private_chat_history(models):
     assert not request(client, "settings")["rooms"] and not site.mock.calls
 
 
-def test_room_member_mentions_and_multiple_passes_are_independent_of_dm(models):
+def test_room_member_mentions_are_independent_of_dm_and_do_not_create_rounds(models):
     _, client, site, _ = models
     before = post(client, "sync")
     room = create(client)
-    site.mock = mock = Script("私人对话密文", "第一条 @所有人", "第二条", "第三条", "第四条", "结论")
+    site.mock = mock = Script("私人对话密文", "第一条 @所有人", "第二条")
     request(client, "generate", mode="chat", prompt="私聊内容", remember=True)
-    packets = run(client, room, "@全员 分析周会改动", turns=2, summarize=True)
+    packets = run(client, room, "聊聊周会，@策划 @审阅 说说看")
     assert "finished" in packets[-1], packets
     result = packets[-1]["finished"]
-    assert result["calls"] == 5
-    assert [m["name"] for m in result["messages"]] == [before["user"]["name"], "策划", "审阅", "策划", "审阅", "策划"]
-    assert result["messages"][-1]["summary"] and result["messages"][-1]["text"] == "结论"
+    assert result["calls"] == 2
+    assert [m["name"] for m in result["messages"]] == [before["user"]["name"], "策划", "审阅"]
+    assert all("turn" not in m and "summary" not in m for m in result["messages"])
     assert all("tools" not in body for body in mock.calls[1:])
     assert "私聊" not in str(mock.calls[1:]) and "私人对话" not in str(mock.calls[1:])
-    assert "第一条" in str(mock.calls[2]) and "第四条" in str(mock.calls[5])
-    assert "你是第 1 位" in str(mock.calls[1]) and "你是第 2 位" in str(mock.calls[2])
-    assert "第 2 轮发言" in str(mock.calls[3]) and "由你汇总" in str(mock.calls[5])
+    assert "第一条" in str(mock.calls[2])
+    assert "发言顺序" not in str(mock.calls) and "由你汇总" not in str(mock.calls)
     assert len(request(client, "settings")["chats"]) == 1
-    assert request(client, "settings")["usage"] == 6
+    assert request(client, "settings")["usage"] == 3
     assert post(client, "sync")["rev"] == before["rev"]
     saved = read(client, room)
     assert saved["messages"] == result["messages"] and saved["edited"] != room["edited"]
@@ -120,7 +105,7 @@ def test_room_member_mentions_and_multiple_passes_are_independent_of_dm(models):
         assert "第一条".encode() not in blob
     site.mock = mock = Script("补充")
     assert run(client, saved, "@审阅 请补充")[-1]["finished"]["calls"] == 1
-    assert "结论" in str(mock.calls[0]) and "你的名字是 审阅" in str(mock.calls[0])
+    assert "第二条" in str(mock.calls[0]) and "你的名字是 审阅" in str(mock.calls[0])
 
 
 def test_room_custom_model_selects_one_bot_and_never_imports_personal_notes(models):
@@ -133,12 +118,17 @@ def test_room_custom_model_selects_one_bot_and_never_imports_personal_notes(mode
     peer = add(app, client, "peer")
     enable(peer)
     request(peer, "room-save", 409, name="别人的组", members=[bot, "bot-analyst"], leader=bot)
-    site.mock = mock = Script(json.dumps({"choice": bot, "pTop": 0.8}), "成本为 10 元")
+
+    def respond_as_role(body):
+        return "成本为 10 元" if body["model"] == "special" else route.SILENT
+
+    site.mock = mock = Script(respond_as_role, respond_as_role)
     result = run(client, room, "费用呢？")[-1]["finished"]
     assert result["calls"] == 2 and result["messages"][-1]["bot"] == bot
-    assert mock.calls[0]["model"] == "quill" and mock.calls[1]["model"] == "special"
-    assert "预算" in str(mock.calls[0]) and "只算投入" not in str(mock.calls[0])
-    assert "只算投入" in str(mock.calls[1]) and pid not in str(mock.calls)
+    calls = {body["model"]: str(body) for body in mock.calls}
+    assert "只算投入" not in calls["quill"] and "只算投入" in calls["special"]
+    assert "预算" in calls["special"] and pid not in str(mock.calls)
+    assert len(result["messages"]) == 2
     request(client, "agent-delete", id=bot)
     run(client, read(client, room), status=409)
     assert len(mock.calls) == 2
@@ -148,15 +138,16 @@ def test_group_rejects_bad_targets_and_large_budgets_before_billing(models):
     _, client, site, _ = models
     room = create(client)
     for data in (dict(target="outside"), dict(turns=True), dict(turns=0), dict(turns=5), dict(turns=6),
-                 dict(summarize="false"), dict(pages=["any"]), dict(agent="bot-analyst"), dict(chat="direct")):
+                 dict(summarize="false"), dict(summarize=True), dict(target="all"), dict(target="summary"),
+                 dict(pages=["any"]), dict(agent="bot-analyst"), dict(chat="direct")):
         run(client, room, status=422, **data)
     run(client, room, "@不存在 试写", status=422)
     request(client, "room-save", 422, name="群", members=["bot-analyst"] * 2, leader="bot-analyst")
     request(client, "room-save", 422, name="群", members=["bot-analyst","bot-reviewer"], leader="outside")
     assert len(site.mock.calls) == 0
-    site.mock = mock = Script('{"choice":"outside","pTop":0.99}', "负责人回复")
+    site.mock = mock = Script(route.SILENT, route.SILENT)
     res = run(client, room)[-1]["finished"]
-    assert len(mock.calls) == 2 and res["messages"][-1]["bot"] == "bot-analyst"
+    assert len(mock.calls) == 2 and len(res["messages"]) == 1
 
 
 def test_room_quota_and_switch_cancel_an_incomplete_exchange(models):
@@ -164,7 +155,7 @@ def test_room_quota_and_switch_cancel_an_incomplete_exchange(models):
     room = create(client)
     request(client, "prefs", defaults={"dailyLimit": 1})
     site.mock = mock = Script("第一条", "不能发送")
-    packets = run(client, room, target="all")
+    packets = run(client, room, target=["bot-analyst", "bot-reviewer"])
     assert "上限" in packets[-1]["error"] and len(mock.calls) == 1 and not read(client, room)["messages"]
     request(client, "prefs", defaults={"dailyLimit": 0})
 
@@ -174,7 +165,7 @@ def test_room_quota_and_switch_cancel_an_incomplete_exchange(models):
         return "不应继续"
 
     site.mock = mock = Script(disable, "不能发送")
-    packets = run(client, room, target="all")
+    packets = run(client, room, target=["bot-analyst", "bot-reviewer"])
     assert "error" in packets[-1] and len(mock.calls) == 1 and "不应继续" not in str(packets)
     enable(client)
     assert read(client, room)["messages"] == []
@@ -195,13 +186,13 @@ def test_room_disconnect_cancels_pending_speaker_and_excludes_a_second_tab(model
 
     site.mock = mock = Script(httpcore.Response(200, content=blocked()))
     payload = dict(action="generate", mode="room", room=room["id"], expected=room["edited"],
-                   target="all", prompt="先讨论")
+                   target=["bot-analyst", "bot-reviewer"], prompt="先讨论")
     with client.stream("POST", "/api/ai", json=payload) as response:
         assert response.status_code == 200
         lines = response.iter_lines()
         assert "发言" in next(lines)
         assert entered.wait(5)
-        conflict = run(client, room, target="all")
+        conflict = run(client, room, target=["bot-analyst", "bot-reviewer"])
         assert "正在讨论" in conflict[-1]["error"]
     assert stopped.wait(5)
     assert not read(client, room)["messages"]
@@ -225,7 +216,7 @@ def test_edit_or_remove_room_rejects_stale_work_and_cannot_revive_it(models):
         return "不要落盘"
 
     site.mock = mock = Script(erase, "不应继续")
-    packets = run(client, updated, target="all")
+    packets = run(client, updated, target=["bot-reviewer", "bot-writer"])
     assert "error" in packets[-1] and "不要落盘" not in str(packets)
     assert len(mock.calls) == 1 and not request(client, "settings")["rooms"]
 
@@ -251,7 +242,7 @@ def test_room_route_does_not_run_an_unmentioned_role_or_pass_its_private_prompt(
     assert [m["bot"] for m in result["messages"][1:]] == ["bot-reviewer", "bot-analyst"]
     assert "私有指令" not in str(mock.calls) and result["calls"] == 2
     site.mock = mock = Script("小结")
-    assert run(client, result, target="summary")[-1]["finished"]["messages"][-1]["summary"]
+    assert run(client, result, "@策划 写一句小结")[-1]["finished"]["messages"][-1]["text"] == "小结"
     assert len(mock.calls) == 1 and "内容二" in str(mock.calls[0])
 
 
@@ -332,7 +323,8 @@ def test_person_messages_are_authenticated_incremental_and_do_not_need_a_model(m
     assert first["messages"][0]["name"] == "collaborator"
     assert request(peer, "room-get", id=room["id"], since=second["edited"]) == {"unchanged": True}
     assert read(peer, room)["messages"] == read(owner, room)["messages"] == delta["messages"]
-    run(peer, second, status=422)
+    run(peer, second, status=403)
+    run(peer, second, "@审阅 看看", status=422)
     assert not site.mock.calls and request(peer, "settings")["usage"] == request(owner, "settings")["usage"] == 0
     assert not request(peer, "settings")["chats"] and not request(owner, "settings")["chats"]
     with site.db() as db:
@@ -380,6 +372,7 @@ def test_shared_custom_role_uses_callers_own_provider_and_private_settings_never
     assert not request(peer, "settings")["agents"]
     assert view["bots"][0]["description"] == "复核公开数字"
     first = say(owner, view, "预算五百")
+    request(peer, "prefs", defaults={"sharedRoomReplies": True})
     res = run(peer, first, "请检查")[-1]["finished"]
     assert res["calls"] == 2 and res["messages"][0]["user"] == uid
     assert all(c[2]["Authorization"] == "Bearer demo-research" for c in site.mock.calls)
@@ -387,9 +380,11 @@ def test_shared_custom_role_uses_callers_own_provider_and_private_settings_never
     assert [b["model"] for b in payloads] == ["quill", "quill"]
     for secret in ("private-model", "私人指令", "私人简介", pid, provider):
         assert secret not in str(view) and secret not in str(payloads)
-    state = json.loads(payloads[0]["messages"][-1]["content"])["state"]
-    assert state["humans_in_room"] == [person(owner)["name"], "sam"] and state["new_message"]["from"] == "sam"
-    assert "预算五百" in str(payloads[1]) and "复核公开数字" in str(payloads[1])
+    for payload in payloads:
+        state = json.loads(payload["messages"][-1]["content"])
+        assert state["humans_in_room"] == [person(owner)["name"], "sam"] and state["from"] == "sam"
+        assert "预算五百" in str(payload)
+    assert sum("复核公开数字" in str(p) for p in payloads) == 1
     assert request(owner, "settings")["usage"] == 0 and request(peer, "settings")["usage"] == 2
     assert read(owner, room)["messages"] == read(peer, room)["messages"]
     owner_turn = run(owner, res, target=bot)[-1]["finished"]
@@ -419,7 +414,7 @@ def test_removal_during_a_paid_turn_prevents_further_calls_or_writes(models):
         return "没有保存的结果"
 
     site.mock = mock = Script(revoke, "不要发出")
-    result = run(peer, view, target="all")
+    result = run(peer, view, target=["bot-analyst", "bot-reviewer"])
     assert "error" in result[-1] and "没有保存的结果" not in str(result)
     assert len(mock.calls) == request(peer, "settings")["usage"] == 1
     assert read(owner, room)["messages"] == []
@@ -596,7 +591,7 @@ def test_failed_speaker_preserves_text_and_finished_replies_and_allows_new_text(
     _, owner, site, _ = models
     room = create(owner)
     site.mock = Script("第一次成功", httpcore.Response(503), httpcore.Response(503), "重试成功")
-    deliver(owner, room, "开会", "failing-001", target="all")
+    deliver(owner, room, "开会", "failing-001", target=["bot-analyst", "bot-reviewer"])
     assert "error" in respond(owner, room, "failing-001")[-1]
     assert [m["text"] for m in read(owner, room)["messages"]] == ["开会", "第一次成功"]
     deliver(owner, room, "下一条", "failing-002")
@@ -663,7 +658,7 @@ def test_stopping_live_answer_keeps_the_question_and_skips_later_speakers(models
             stopped.set()
 
     site.mock = Script(httpcore.Response(200, content=live()), "不可生成")
-    deliver(owner, room, "能看到我吗", "stopped-1", target="all")
+    deliver(owner, room, "能看到我吗", "stopped-1", target=["bot-analyst", "bot-reviewer"])
     data = dict(action="generate", mode="room", room=room["id"], post="stopped-1")
     with owner.stream("POST", "/api/ai", json=data) as response:
         lines = response.iter_lines()
@@ -777,3 +772,181 @@ def test_inbox_previews_only_for_active_rooms_on_explicit_list_reads(models):
     assert updated["name"] == "策划" and updated["text"] == "新的回复"
     invite(owner, prior=read(owner, group))
     assert request(peer, "room-list", preview=True) == {"rooms": [], "previews": {}}
+
+
+def test_silent_answers_do_not_emit_typing_text_or_rebill_an_acknowledgement(models):
+    _, client, site, _ = models
+    room = create(client)
+
+    async def fragments():
+        for fragment in ("  ", "[", "[SIL", "ENT]", "]\n"):
+            body = json.dumps({"choices": [{"delta": {"content": fragment}}]})
+            yield f"data: {body}\n\n".encode()
+        yield b"data: [DONE]\n\n"
+
+    site.mock = Script(httpcore.Response(200, content=fragments()), " **[[SILENT]]** ")
+    post1 = deliver(client, room, "谢谢大家", "silence-001", target="natural")
+    result = respond(client, room, "silence-001")
+    assert result == [{"finished": {"id": room["id"], "edited": post1["edited"], "calls": 2}}]
+    assert read(client, room)["messages"] == post1["messages"]
+    assert deliver(client, room, "谢谢大家", "silence-001", target="natural")["answered"]
+    respond(client, room, "silence-001", 409, attempt=2)
+    assert len(site.mock.calls) == request(client, "settings")["usage"] == 2
+    assert not site.test_worker.room_runs
+
+
+def test_voluntary_replies_do_not_wait_for_the_first_member_and_never_mix_streams(models):
+    _, client, site, _ = models
+    room = create(client, "bot-analyst", "bot-reviewer", "bot-writer")
+    release = Event()
+    started = Event()
+
+    async def slow():
+        started.set()
+        assert await asyncio.to_thread(release.wait, 10)
+        yield b'data: {"choices":[{"delta":{"content":"second"}}]}\n\ndata: [DONE]\n\n'
+
+    def decide(body):
+        system = body["messages"][0]["content"]
+        if "你的名字是 策划" in system:
+            return httpcore.Response(200, content=slow())
+        return "first" if "你的名字是 审阅" in system else route.SILENT
+
+    site.mock = Script(decide, decide, decide)
+    line = deliver(client, room, "再看一下", "parallel-01", target="natural")["messages"][0]
+    data = dict(action="generate", mode="room", room=room["id"], post="parallel-01", attempt=1)
+    with client.stream("POST", "/api/ai", json=data) as response:
+        assert response.status_code == 200
+        items = (json.loads(s) for s in response.iter_lines())
+        try:
+            assert next(items)["activity"]["bot"] == "bot-reviewer"
+            assert next(items)["activity"]["delta"] == "first"
+            assert next(items)["activity"]["phase"] == "posted"
+            assert started.wait(4) and read(client, room)["messages"][-1]["text"] == "first"
+            assert "typing" not in request(client, "room-get", id=room["id"], live=True)
+            deliver(client, room, "中途插话", "parallel-02", target="human")
+        finally:
+            release.set()
+        rest = list(items)
+    assert rest[-1]["finished"]["calls"] == 3
+    assert rest[0]["activity"]["bot"] == "bot-analyst"
+    messages = read(client, room)["messages"]
+    assert [m["text"] for m in messages] == ["再看一下", "first", "中途插话", "second"]
+    assert all(m["source"] == line["key"] for m in messages if m.get("bot"))
+    assert all("summary" not in m and "turn" not in m for m in messages)
+    assert len(site.mock.calls) == 3
+
+
+def test_autonomous_shared_responses_are_personal_and_rechecked_before_billing(models):
+    from test_shared_agents import member
+
+    app, owner, site, _ = models
+    peer, person_id = member(app, owner)
+    enable(owner)
+    enable(peer)
+    group = invite(owner, person_id)
+    request(peer, "room-join", id=group["id"])
+    room = read(owner, group)
+    request(owner, "prefs", 422, defaults={"sharedRoomReplies": "on"})
+    request(owner, "prefs", defaults={"sharedRoomReplies": True})
+    own = deliver(owner, room, "群主的问题", "opt-in-01", target="natural")
+    assert own["messages"][0]["target"] == "natural"
+    plain = deliver(peer, room, "同事普通消息", "opt-in-02", target="natural")
+    assert plain["messages"][0]["target"] == "human"
+    respond(peer, room, "opt-in-02", 422)
+    request(owner, "prefs", defaults={"sharedRoomReplies": False})
+    respond(owner, room, "opt-in-01", 403)
+    assert not site.mock.calls
+    request(peer, "prefs", defaults={"sharedRoomReplies": True})
+    site.mock = Script(route.SILENT, route.SILENT)
+    deliver(peer, room, "群成员主动开启", "opt-in-03", target="natural")
+    assert respond(peer, room, "opt-in-03")[-1]["finished"]["calls"] == 2
+    assert request(peer, "settings")["usage"] == 2 and request(owner, "settings")["usage"] == 0
+
+
+def test_invalid_recipients_and_retired_controls_create_no_messages(models):
+    _, client, site, _ = models
+    room = create(client)
+    for target in ("all", "summary", [], ["bot-analyst", "bot-analyst"], ["bot-writer"], [False]):
+        deliver(client, room, "不应发送", "invalid-01", 422, target=target)
+    for opts in (dict(turns=2), dict(summarize=True)):
+        deliver(client, room, "不应发送", "invalid-02", 422, **opts)
+        deliver(client, room, "不应发送", "invalid-03", 422, target="human", **opts)
+    assert not read(client, room)["messages"] and not site.mock.calls
+    # Old tabs still include neutral defaults. Neither field is persisted.
+    legacy = deliver(client, room, "请问，＠审阅 核对一下", "legacy-001", target="auto", turns=1, summarize=False)
+    assert legacy["messages"][0]["target"] == ["bot-reviewer"]
+    assert "turns" not in legacy["messages"][0] and "summarize" not in legacy["messages"][0]
+    assert respond(client, room, "legacy-001")[-1]["finished"]["calls"] == 1
+    assert read(client, room)["messages"][-1]["bot"] == "bot-reviewer"
+
+
+def test_one_unavailable_model_does_not_suppress_an_independent_response(models):
+    _, client, site, _ = models
+    room = create(client)
+    site.mock = Script(httpcore.Response(503), "我可以回答这个问题")
+    deliver(client, room, "有人能解答吗？", "partial-01", target="natural")
+    result = respond(client, room, "partial-01")
+    assert "error" in result[-1] and any(step.get("activity", {}).get("phase") == "posted" for step in result)
+    assert [m["text"] for m in read(client, room)["messages"]] == ["有人能解答吗？", "我可以回答这个问题"]
+    respond(client, room, "partial-01", 409, attempt=2)
+    assert request(client, "settings")["usage"] == 2
+
+
+def test_stopping_a_voluntary_reply_cancels_every_pending_model(models):
+    _, owner, site, _ = models
+    room = create(owner)
+    started, stopped = [Event(), Event()], [Event(), Event()]
+
+    async def slow(index):
+        try:
+            started[index].set()
+            if index == 0:
+                assert await asyncio.to_thread(started[1].wait, 5)
+                yield b'data: {"choices":[{"delta":{"content":"preview"}}]}\n\n'
+            await asyncio.sleep(20)
+        finally:
+            stopped[index].set()
+
+    site.mock = Script(*(httpcore.Response(200, content=slow(i)) for i in range(2)), "还能接话")
+    deliver(owner, room, "谁有空？", "cancel-auto-01", target="natural")
+    data = dict(action="generate", mode="room", room=room["id"], post="cancel-auto-01")
+    with owner.stream("POST", "/api/ai", json=data) as response:
+        assert response.status_code == 200
+        lines = response.iter_lines()
+        assert json.loads(next(lines))["activity"]["phase"] == "start"
+        assert json.loads(next(lines))["activity"]["delta"] == "preview"
+    assert all(done.wait(5) for done in stopped)
+    assert len(site.mock.calls) == 2
+    deliver(owner, room, "@策划 还在吗", "cancel-auto-02")
+    assert respond(owner, room, "cancel-auto-02")[-1]["finished"]["calls"] == 1
+    assert [m["text"] for m in read(owner, room)["messages"]] == ["谁有空？", "@策划 还在吗", "还能接话"]
+
+
+def test_disabling_shared_replies_while_models_think_prevents_any_output(models):
+    from concurrent.futures import ThreadPoolExecutor
+
+    app, owner, site, _ = models
+    peer, room = together(app, owner)
+    request(owner, "prefs", defaults={"sharedRoomReplies": True})
+    started, release = [Event(), Event()], Event()
+
+    async def late(index):
+        started[index].set()
+        assert await asyncio.to_thread(release.wait, 10)
+        yield b'data: {"choices":[{"delta":{"content":"hidden"}}]}\n\ndata: [DONE]\n\n'
+
+    site.mock = Script(*(httpcore.Response(200, content=late(i)) for i in range(2)))
+    deliver(owner, room, "大家看到了吗", "autonomy-01", target="natural")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(respond, owner, room, "autonomy-01")
+        try:
+            assert all(begin.wait(5) for begin in started)
+            assert "typing" not in request(peer, "room-get", id=room["id"], live=True)
+            request(owner, "prefs", defaults={"sharedRoomReplies": False})
+        finally:
+            release.set()
+        packets = pending.result(timeout=10)
+    assert "error" in packets[-1] and "hidden" not in str(packets)
+    assert [m["text"] for m in read(peer, room)["messages"]] == ["大家看到了吗"]
+    assert request(owner, "settings")["usage"] == 2 and request(peer, "settings")["usage"] == 0

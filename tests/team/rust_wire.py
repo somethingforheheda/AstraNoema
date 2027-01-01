@@ -240,22 +240,21 @@ def test_interactive_subagents_share_the_account_and_do_not_edit(models, mode, w
     assert "独立报告 ·" not in str(saved)
 
 
-def test_room_with_private_worker_keeps_each_speaker_and_meters_the_summary(models):
+def test_private_worker_addresses_only_mentioned_bots_without_a_summary(models):
     _, client, _, _ = models
     before = post(client, "sync")
     request(client, "prefs", defaults={"botRooms": True})
-    group = request(client, "room-save", name="审稿组", members=["bot-analyst", "bot-writer"],
-                    leader="bot-analyst")
+    group = request(client, "room-save", name="审稿组", members=["bot-analyst", "bot-writer", "bot-reviewer"])
     first = request(client, "generate", mode="room", room=group["id"], expected=group["edited"],
-                    prompt="@全员 讨论试行计划", summarize=True)[-1]
+                    prompt="讨论试行计划，@编辑 @策划 各说一句")[-1]
     assert "finished" in first, first
     result = first["finished"]
-    assert result["calls"] == 3
-    assert [m.get("bot") for m in result["messages"]] == [None, "bot-analyst", "bot-writer", "bot-analyst"]
-    assert result["messages"][-1]["summary"] and "讨论小结" in result["messages"][-1]["text"]
+    assert result["calls"] == 2
+    assert [m.get("bot") for m in result["messages"]] == [None, "bot-writer", "bot-analyst"]
+    assert all("turn" not in m and "summary" not in m for m in result["messages"])
     saved = request(client, "room-get", id=group["id"])
     assert saved["messages"] == result["messages"]
-    assert request(client, "settings")["usage"] == 3 and post(client, "sync")["rev"] == before["rev"]
+    assert request(client, "settings")["usage"] == 2 and post(client, "sync")["rev"] == before["rev"]
 
 
 def test_shared_room_membership_with_separate_worker(models):

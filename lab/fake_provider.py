@@ -65,13 +65,7 @@ def room_report(messages):
     system = messages[0]["content"]
     if not isinstance(system, str):
         return
-    if system.startswith("Select the responder for new_message"):
-        options = json.loads(messages[-1]["content"])["options"]
-        return json.dumps({"choice": next(iter(options)), "pTop": 0.9})
     if system.startswith("你是星念笔记 AI 群聊中的一位 Bot"):
-        data = json.loads(messages[-1]["content"])
-        if data["summary"]:
-            return "讨论小结：先小范围试行，再根据反馈决定是否推广。"
         if "潜在风险" in system:
             return "试行前应约定停止条件，避免范围持续扩大。"
         if "撰写" in system:

@@ -12,10 +12,8 @@ export type Message = Quote & {
   at: number
   user?: string
   nonce?: string
-  target?: string
+  target?: string | string[]
   avatar?: string
-  summary?: boolean
-  turn?: number
   source?: string
   quote?: Quote
 }
@@ -24,7 +22,6 @@ export type Bot = RoomBot & { id: string }
 export type Room = History &
   RoomSummary & {
     revision: number
-    leader: string
     members: string[]
     shared: boolean
     bots: Bot[]
@@ -36,8 +33,6 @@ export type Speech = {
   avatar?: string
   source: string
   token: string
-  summary: boolean
-  turn: number
   text?: string
 }
 type Change = (Room | { unchanged: true } | (History & { delta: true; edited: number })) & { typing?: Speech }
@@ -48,7 +43,7 @@ type Delivery = History & {
   attempts: number
   answered: boolean
 }
-export type Intent = { text: string; quote?: Quote; target: string; turns: number; summarize: boolean }
+export type Intent = { text: string; quote?: Quote; target: string | string[] }
 export type Outgoing = {
   intent: Intent
   line: Message
@@ -116,9 +111,7 @@ function speech(value: unknown): value is Speech {
     typeof value.bot === 'string' &&
     typeof value.source === 'string' &&
     typeof value.name === 'string' &&
-    typeof value.token === 'string' &&
-    typeof value.turn === 'number' &&
-    typeof value.summary === 'boolean'
+    typeof value.token === 'string'
   )
 }
 
@@ -144,15 +137,7 @@ export function roomSession(room: Room) {
   const session = new RoomSession(room, owner, key)
   if (previous) {
     session.draft = previous.draft
-    if (previous.options?.target === 'human' && previous.draft)
-      session.options = {
-        target: 'human',
-        turns: '1',
-        summarize: false,
-        typed: false,
-        quoted: false,
-        manual: true,
-      }
+    session.plainDraft = !!previous.draft
     // Membership changed while a write was in flight. Never replay it to a
     // changed audience. Keep unacknowledged text available for manual review.
     for (const job of previous.outgoing.values()) {
@@ -189,7 +174,7 @@ export class RoomSession {
   changed?: (kind: ChangeKind) => void
   draft = ''
   quote?: Quote
-  options?: { target: string; turns: string; summarize: boolean; typed: boolean; quoted: boolean; manual: boolean }
+  plainDraft = false
   notice = ''
 
   constructor(
@@ -341,15 +326,13 @@ export class RoomSession {
             prompt: intent.text,
             quote: intent.quote?.key,
             target: intent.target,
-            turns: intent.turns,
-            summarize: intent.summarize,
           },
           ctrl.signal,
         )
         if (!this.live()) return
         this.accept(saved)
         job.committed = true
-        if (intent.target === 'human' || saved.answered) {
+        if (intent.target === 'human' || saved.messages[0]?.target === 'human' || saved.answered) {
           this.outgoing.delete(nonce)
         } else if (job.cancelled) {
           job.state = 'stopped'
@@ -405,6 +388,9 @@ export class RoomSession {
             this.remote = this.local = undefined
             this.accept(event.saved)
             this.changed?.('typing')
+          } else if (event.phase === 'interrupted') {
+            this.remote = this.local = undefined
+            this.changed?.('typing')
           } else if (event.phase === 'queued') {
             job.state = 'waiting'
             this.changed?.('state')
@@ -413,7 +399,8 @@ export class RoomSession {
       )
       if (!current()) return
       if (result.id !== this.room.id || typeof result.calls !== 'number') throw Error('回复未完成')
-      this.notice = '已保存 · 本次 ' + result.calls + ' 次模型调用'
+      const done = job.answered ? '已保存' : '已送达，暂无 Bot 接话'
+      this.notice = done + ' · 本次 ' + result.calls + ' 次模型调用'
       this.outgoing.delete(job.nonce)
     } catch (err) {
       if (!this.live()) return

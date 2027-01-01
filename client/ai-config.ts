@@ -352,8 +352,14 @@ function settingsPanel(tab: string, refresh: TabRefresh) {
         sub('每个工作区单独开启。关闭后保留群聊，其他人也会暂停访问你创建的群。'),
         row(icon('people', 20), flex(h('strong', '', '为不同任务组队'),
           sub('可以独自和 Bot 讨论，也可以邀请工作区成员加入。接受邀请后能查看全部群消息。'))),
-        row(icon('at', 20), flex(h('strong', '', '点名或邀请全员'),
-          sub('多人群默认只发文字。输入 @Bot 名字或选定发言人后，使用发起人的模型和额度。'))),
+        row(icon('at', 20), flex(h('strong', '', '输入 @ 点名'),
+          sub('点名或引用某个 Bot 时，由它回答。私人群没点名时，各 Bot 根据背景判断是否接话。每个参与判断的 Bot 调用一次模型，保持安静也会计入用量。'))),
+        ...(on ? [
+          check('让 Bot 在多人群里也能主动接我的话', cfg.defaults.sharedRoomReplies === true, async enabled => {
+            await update('prefs', { defaults: { sharedRoomReplies: enabled } })
+          }),
+          sub('仅影响你发出的消息。开启后，没有点名的群消息也会连同近期对话交给自己的模型判断，使用你的额度。')
+        ] : []),
         row(icon('shield', 20), flex(h('strong', '', '只分享本群文字'),
           sub('群消息可能交给成员选择的模型。不会自动附带笔记、文件、其他对话或代理的固定来源。'))),
       ],

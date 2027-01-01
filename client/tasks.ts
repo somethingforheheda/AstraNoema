@@ -1056,7 +1056,7 @@ export function agentEditor(
         routine
           ? field('名称', name)
           : div('bl-form-pair bl-agent-identity', field('名称', name), field('简介', description)),
-        field(routine ? '每次执行的内容' : '指令', instr),
+        field(bot ? '背景与指令' : routine ? '每次执行的内容' : '指令', instr),
         a?.needsReview
           ? div(
               'bl-tip',
@@ -1066,7 +1066,7 @@ export function agentEditor(
         a?.partialSource ? sub('临时选区、文件和受限页面不会自动加入定时任务。请核对下方的固定来源。') : null,
         ...(bot ? [
           model,
-          sub('私人群使用这里的指令。多人群会单独设置群内职责。也可以到「代理与任务」管理这个 Bot。'),
+          sub('写明它擅长什么、什么时候接话、何时保持安静。私人群使用这里的背景，多人群单独填写公开的群内职责。'),
           ...(a?.id && (a.fixed || a.members?.length || a.pages?.length || a.dbs?.length) ? [sourceSection] : []),
         ] : routine ? [sources, opts, modelSection] : [sourceSection, modelSection]),
         !bot && !routine && a?.subject ? sub('代理标识 · ' + a.subject) : null,
