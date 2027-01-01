@@ -18,15 +18,20 @@ export interface Skill extends SkillFile {
   owner?: boolean
   builtin?: boolean
   author?: string
+  workspace?: boolean
+  edited?: number
   members?: string[]
 }
 export interface SkillDraft extends SkillFile {
   id?: string
+  expected?: number
+  workspace?: boolean
   members: string[]
 }
 export interface SkillHost {
   items(): Skill[]
   people: Person[]
+  canPublish?: boolean
   active(): boolean
   reorder(order: string[]): Promise<void>
   save(data: SkillDraft): Promise<void>
@@ -55,6 +60,8 @@ export function asDraft(skill?: Skill, duplicate = false): SkillDraft {
   const name = skill?.name ?? ''
   return {
     id: own ? skill.id : undefined,
+    ...(own ? { workspace: skill.workspace === true, expected: skill.edited } : {}),
+    ...(duplicate && skill && !skill.builtin && !skill.workspace ? { workspace: false } : {}),
     name: duplicate ? Array.from(name).slice(0, 65).join('') + ' 副本' : name,
     prompt: skill?.prompt ?? '',
     options: {

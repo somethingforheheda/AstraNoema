@@ -2348,6 +2348,20 @@
 }
 
 
+.bl-skill-access {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--side) 76%, var(--bg));
+}
+.bl-skill-access > .bl-skill-choices { gap: 4px; flex-wrap: wrap }
+.bl-skill-access .btn { color: var(--muted); font-size: 13px; padding-inline: 9px }
+.bl-skill-access .btn[aria-pressed=true] { background: var(--focus); color: var(--blue-txt); font-weight: 550 }
+.bl-skill-access > .bl-sub, .bl-skill-save-note { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 0 }
+.bl-skill-save-note { flex: 1 1 70px }
 .bl-skills, .bl-skill-fields {
   min-width: 0;
   width: 100%;

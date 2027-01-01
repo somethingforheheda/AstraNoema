@@ -240,6 +240,34 @@ def test_interactive_subagents_share_the_account_and_do_not_edit(models, mode, w
     assert "独立报告 ·" not in str(saved)
 
 
+def test_private_worker_sends_only_the_current_bots_skills_and_durable_memory(models):
+    from test_ai import model_requests
+
+    _, client, site, _ = models
+    request(client, "prefs", defaults={"botRooms": True})
+    bot = "bot-writer"
+    skills = request(client, "skill", name="落款", workspace=True, prompt="落款写上彩云")["skills"]
+    skill = next(s["id"] for s in skills if s.get("workspace"))
+    request(client, "room-profile-save", bot=bot, skills=[skill], expected=0)
+    form = dict(members=[bot, "bot-analyst"], name="编剧讨论")
+    room = request(client, "room-save", **form)
+    request(client, "room-post", id=room["id"], expected=room["edited"], prompt="@编辑 记住：项目代号为暖阳",
+            target=bot, nonce="worker-memory-01")
+    result = request(client, "generate", mode="room", room=room["id"], post="worker-memory-01")
+    assert result[-1]["finished"]["remembered"] == ["编辑"]
+    request(client, "room-delete", id=room["id"], expected=result[-1]["finished"]["edited"])
+    group = request(client, "room-save", **form)
+    stored = request(client, "generate", mode="room", room=group["id"], expected=group["edited"],
+                     prompt="请检查这句话。", target=bot)[-1]["finished"]
+    request(client, "generate", mode="room", room=group["id"], expected=stored["edited"],
+            prompt="给个建议", target="bot-analyst")
+    calls = [body.decode() for body in model_requests(site)]
+    assert len(calls) == 3 and request(client, "settings")["usage"] == 3
+    assert "项目代号为暖阳" in calls[1] and "落款写上彩云" in calls[1]
+    assert "项目代号为暖阳" not in calls[2] and "落款写上彩云" not in calls[2]
+    assert not request(client, "settings")["chats"]
+
+
 def test_private_worker_addresses_only_mentioned_bots_without_a_summary(models):
     _, client, _, _ = models
     before = post(client, "sync")

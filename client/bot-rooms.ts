@@ -5,7 +5,10 @@ import {
 } from '../public/ui.js'
 import { face } from './agent-ui'
 import { cfg, settings } from './ai-config'
-import type { RoomBot, RoomSummary } from './ai-settings-state'
+import { botIdentities as profiles, type BotIdentity as Bot, type RoomSummary } from './ai-settings-state'
+import { botProfile, botSummaries } from './bot-profile'
+import { skillMarket } from './skill-market'
+import './bot-library.css'
 import { discussion } from './room-timeline'
 import { chatPage } from './chat'
 import type { Persona } from './chat-input'
@@ -23,13 +26,7 @@ export type View = {
   signal: AbortSignal
   stop?: () => void
 }
-type Bot = RoomBot & { id: string; custom?: Persona }
 const list = () => chatPage('rooms')
-function profiles(): Bot[] {
-  const builtins = Object.entries(cfg.roomBots || {}).map(([id, profile]) => ({ ...profile, id }))
-  const custom = cfg.agents.filter(a => a.owner && 'trigger' in a && a.trigger === 'manual' && !a.routine)
-  return [...builtins, ...custom.map(a => ({ ...a, custom: a }))]
-}
 const botNote = (bot: Bot) => bot.description || (bot.custom?.model ? bot.custom.model : '自定义 Bot')
 function editBot(view: View, done: (bot: Persona) => void, original?: Persona) {
   agentEditor(original ?? { trigger: 'manual', allowEdits: false }, bot => {
@@ -89,7 +86,7 @@ function invitation(view: View, room: RoomSummary) {
   }
   return div('bl-room-invite',
     row(icon('people'), flex(h('strong', '', room.name), sub(room.host + ' 邀请你加入'))),
-    sub('加入后可查看完整群记录。群内文字可能会发给成员选择的模型。只发文字不消耗模型额度。'),
+    sub('加入后可查看本群历史。群消息、允许共享的 Bot 记忆和技能可能会发给成员选择的模型。只发文字不消耗额度。'),
     row(quiet('拒绝', () => reply(false)), action('加入群聊', () => reply(true))))
 }
 
@@ -135,22 +132,44 @@ function welcome(view: View) {
   watch(view,async signal=>{
     const inbox = await ai<Inbox>('room-list',{preview:true,known},signal)
     if (signal.aborted || !view.live()) return
+    const names = (groups:RoomSummary[])=>JSON.stringify(groups.map(({id,name,role})=>[id,name,role]))
+    const changed = names(cfg.rooms||[])!==names(inbox.rooms)
     cfg.rooms = inbox.rooms
+    if (changed) S.team.refreshSidebar?.('rooms')
     known = Object.fromEntries(inbox.rooms.filter(r=>r.role!=='invited').slice(0,40).map(r=>[r.id,r.edited]))
     for (const key of previews.keys()) if (!(key in known)) previews.delete(key)
     for (const [key,value] of Object.entries(inbox.previews || {})) previews.set(key,value)
     render(inbox.rooms)
   },3000,true)
-  const custom = bots.filter(b => b.custom)
   const hero = div('bl-room-hero',header,
     sub('和不同角色的 Bot 讨论，也可以邀请工作区成员一起发言。'))
   const add = () => editBot(view, () => welcome(view))
+  const cards = div('bl-bot-cards')
+  const summary = new Map<string, HTMLElement>()
+  for (const bot of bots) {
+    const info = sub(bot.custom?'自定义 Bot':'内置 Bot')
+    summary.set(bot.id,info)
+    const open = () => chatPage('profile-'+bot.id)
+    const profile=btn(null,[face(bot.avatar,40),flex(h('strong','truncate',bot.name),info)],open,'bl-bot-link')
+    profile.setAttribute('aria-label','管理 Bot '+bot.name)
+    const memory=quiet('记忆与技能',open,'book')
+    memory.setAttribute('aria-label',bot.name+'的记忆与技能')
+    cards.append(div('bl-bot-card',profile,div('bl-market-caption',botNote(bot)),
+      row(memory,grow(),bot.custom?quiet('编辑',()=>editBot(view,()=>welcome(view),bot.custom),'pen'):null)))
+  }
+  const market = button('技能市场',()=>chatPage('skills'),'btn small','grid')
+  market.setAttribute('aria-label','进入技能市场')
   view.content.replaceChildren(hero, groups,
-    row(h('strong', '', '我的 Bot'), grow(), button('定制 Bot', add, 'btn small border', 'plus')),
-    ...custom.map(bot => row(face(bot.avatar), flex(div('truncate', bot.name), sub(botNote(bot))),
-      quiet('编辑', () => editBot(view, () => welcome(view), bot.custom), 'pen'))),
-    ...(!custom.length ? [sub('新建可复用的 Bot，为它设置头像、擅长的任务、工作指令和模型。')] : []),
-    quiet('管理代理与任务', () => settings('代理与任务'), 'settings'))
+    div('bl-bot-section-title',h('strong', '', '我的 Bot'), grow(),market,button('定制 Bot', add, 'btn small border', 'plus')),
+    cards, quiet('管理代理与任务', () => settings('代理与任务'), 'settings'))
+  void botSummaries(view).then(data=>{
+    if(!view.live()||!cards.isConnected)return
+    for(const [id,node] of summary){
+      const state=data[id]
+      node.textContent=(state?.enabled===false?'记忆已关闭':(state?.count??0)+' 条记忆')+' · '+(state?.skills.length??0)+' 个技能'
+    }
+  }).catch(()=>{ /* The room list remains usable while counts are unavailable. */ })
+  S.team.refreshSidebar?.('rooms')
   view.content.scrollTop = 0
 }
 
@@ -278,7 +297,7 @@ export function editRoom(view: View, room?: Room, cancel: () => void = () => wel
         ...(people.length > 6 ? [find] : []), roster,
       ] : [sub('暂无可邀请的成员，可以先与 Bot 讨论，之后在群设置中邀请。')]),
       row(h('strong', '', '选择 Bot'), count, grow(), quiet('定制 Bot', add, 'plus')),
-      rows, warning, publicRoles, sub('选择 2 至 5 位 Bot。可以在背景里写明适合它接话的场合。')),
+      rows, warning, publicRoles, sub('选择 2 至 5 位 Bot。在「我的 Bot」可为它们分别配置记忆和技能。')),
   )
   bottom.replaceChildren(row(...(room ? [quiet('删除群聊', remove, 'trash')] : []), grow(),
     quiet('取消', cancel), save))
@@ -289,6 +308,7 @@ export function editRoom(view: View, room?: Room, cancel: () => void = () => wel
 
 export async function openRooms(view: View, id: string) {
   const { content, bottom, pane, live, signal } = view
+  if (id === 'skills') return skillMarket(view)
   const disabled = () => {
     view.heading.textContent = 'AI 群聊'
     content.replaceChildren(div('bl-room-hero', icon('people', 36), h('h2', '', 'AI 群聊未开启'),
@@ -304,6 +324,8 @@ export async function openRooms(view: View, id: string) {
   }, {signal})
   if (!cfg.defaults.botRooms || !cfg.roomBots) return disabled()
   if (id === 'rooms') return welcome(view)
+  if (id === 'rooms-new') return editRoom(view, undefined, list)
+  if (id.startsWith('profile-')) return botProfile(view,id.slice(8))
   const invite = cfg.rooms?.find(r => r.id === id && r.role === 'invited')
   if (invite) {
     content.replaceChildren(invitation(view, invite), quiet('全部群聊', list))

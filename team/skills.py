@@ -6,6 +6,43 @@ from dataclasses import dataclass
 from .chat_trace import Attempt
 from .core import dump, ident, load, need, now, uid
 
+SKILLS = {
+    "improve": ("提升写作", "改善行文、清晰度和节奏，保留原意、事实和原语言。只输出修改后的正文。"),
+    "proof": ("校对", "只纠正错字、重复字、标点和语法，保持原格式与语气。只输出校对后的正文。"),
+    "explain": ("解释", "用简单语言解释这段内容，标明不确定之处。"),
+    "format": ("重新格式化", "把内容组织成易读的 Markdown，小标题和列表。"),
+    "shorten": ("缩短", "保留关键信息，精简语言，只输出改写结果。"),
+    "longer": ("扩写", "扩充内容，保持原意，不添加未经证实的事实。"),
+    "translate": ("翻译", "翻译为用户指定的语言，保留格式与专有名词。"),
+    "summary": ("总结", "概括重点和结论，保留具体数字，不虚构细节。"),
+    "todos": ("提取待办", "提取明确行动项，用 Markdown 复选框列出，只在有依据时附负责人和时间。"),
+    "continue": ("续写", "承接已有内容继续写作，只输出新增部分。"),
+    "tone": ("调整语气", "按要求调整语气，保留原意。只输出改写结果。"),
+    "formula": (
+        "生成公式",
+        '生成一条 Notion 风格公式，仅用提供的属性、函数。属性写为 prop("名称")。只返回公式，不加代码围栏。',
+    ),
+    "fill": ("自动填充", "只返回指定单元格的值，遵守给出的选项约束。"),
+    "meeting": ("会议纪要", "从转录稿提取讨论要点、决策、争议和下一步。对未提及的负责人或日期不要猜测。"),
+}
+
+SKILL_DESCRIPTIONS = {
+    "improve": "润色措辞和句子节奏，让原文更清晰流畅。",
+    "proof": "检查错别字、重复字、标点和语法，保留原文格式。",
+    "explain": "用通俗的语言说明选中内容，指出不确定的地方。",
+    "format": "用 Markdown 标题和列表整理段落层次。",
+    "shorten": "压缩篇幅，保留关键信息。",
+    "longer": "围绕原意补充细节，扩展段落。",
+    "translate": "按指定语言翻译，保留格式和专有名词。",
+    "summary": "概括重点与结论，保留关键数字。",
+    "todos": "从材料中提取待办事项、负责人和时间。",
+    "continue": "接着已有的内容往下写，返回新增部分。",
+    "tone": "根据要求调整文字语气。",
+    "formula": "根据给定的属性和函数生成一条公式。",
+    "fill": "按单元格的选项和约束生成填充值。",
+    "meeting": "从转录稿中整理讨论要点、决策、争议和后续行动。",
+}
+
 PLACEMENTS = {"page": True, "chat": True, "meeting": False}
 METADATA = {"description": 1024, "skillName": 64, "license": 1024, "compatibility": 500}
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -31,8 +68,9 @@ def visible(db, user, key=None):
     sql = """SELECT s.*,a.name AS author FROM skills s JOIN users a ON a.id=s.user
              WHERE a.disabled=0 AND (s.user=? OR (
                ? AND a.kind IN ('owner','admin','member')
-               AND json_type(s.options,'$.members')='array'
-               AND EXISTS (SELECT 1 FROM json_each(s.options,'$.members') WHERE value=?)))"""
+               AND (json_type(s.options,'$.workspace')='true' OR
+                  (json_type(s.options,'$.members')='array' AND
+                   EXISTS (SELECT 1 FROM json_each(s.options,'$.members') WHERE value=?)))))"""
     args = (user.id, user.member, user.id)
     if key is None:
         return db.execute(sql + " ORDER BY s.edited DESC,s.rowid DESC", args)
@@ -52,6 +90,8 @@ def items(db, user):
             "options": options,
             "owner": owner,
             "author": row["author"],
+            "workspace": stored.get("workspace") is True,
+            "edited": row["edited"],
             "members": stored.get("members", []) if owner else [],
         }
 
@@ -88,11 +128,22 @@ def save(db, user, data):
             "SELECT options,edited FROM skills WHERE id=? AND user=?", (key, user.id)
         ).fetchone()
         need(old, "只能修改自己创建的技能")
-    need(data.keys() <= {"action", "id", "name", "prompt", "members", "options"}, "技能字段无效", 422)
-    options = _options(data.get("options", {}), load(old["options"], {}) if old else {})
+    need(data.keys() <= {"action", "id", "name", "prompt", "members", "options", "workspace", "expected"},
+         "技能字段无效", 422)
+    if "expected" in data:
+        need(old and type(data["expected"]) is int and old["edited"] == data["expected"], "技能已更新，请刷新后再编辑", 409)
+    previous = load(old["options"], {}) if old else {}
+    options = _options(data.get("options", {}), previous)
+    # Visibility is a deliberate editor choice, never SKILL.md metadata.
+    # Older clients without the field cannot publish a private draft by accident.
+    workspace = data.get("workspace", previous.get("workspace", False))
+    need(type(workspace) is bool, "请选择技能的可见范围", 422)
+    need(not workspace or user.member, "只有工作区成员能公开技能")
+    options["workspace"] = workspace
     members = data.get("members", [])
     need(isinstance(members, list) and all(ident(k) for k in members), "请选择有效成员", 422)
     need(not members or user.member)
+    need(not members or not workspace, "请选择一种共享范围", 422)
     options["members"] = list(dict.fromkeys(members))
     if options["members"]:
         eligible = db.execute(

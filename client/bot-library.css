@@ -1,0 +1,176 @@
+/* Shared by the group directory, a single Bot and the skill marketplace. */
+.bl-bot-cards, .bl-market-grid, .bl-market-bots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+.bl-bot-section-title, .bl-bot-heading, .bl-bot-link, .bl-equipped-row,
+.bl-market-header, .bl-market-tools, .bl-market-detail-title, .bl-market-taker,
+.bl-profile-warning, .bl-bot-tabs, .bl-room-bot-contact {
+  display: flex;
+  min-width: 0;
+  gap: 10px;
+  align-items: center;
+}
+.bl-room-bot-contact { gap: 0 }
+.bl-room-bot-contact > .bl-room-contact { min-width: 0; flex: 1 }
+.bl-room-bot-contact > .icon-btn { flex: none; color: var(--muted) }
+.bl-bot-section-title { margin-top: 10px; flex-wrap: wrap }
+.bl-bot-section-title strong { font-size: 16px }
+.bl-bot-card, .bl-market-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  transition: border-color .15s, background .15s;
+}
+.bl-bot-card { padding: 16px; gap: 12px }
+.bl-bot-link { text-align: left; border-radius: 6px }
+.bl-bot-link:hover strong { color: var(--blue-txt) }
+.bl-bot-heading .bl-grow, .bl-bot-link .bl-grow, .bl-market-header .bl-grow,
+.bl-market-detail-title .bl-grow, .bl-equipped-row .bl-grow {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+.bl-bot-link strong, .bl-market-open strong { font-size: 15px; font-weight: 600 }
+.bl-bot-card > .bl-row:last-child { margin: auto -5px -4px; gap: 2px }
+.bl-market-card .btn, .bl-bot-card .btn { color: var(--muted); font-size: 13px; padding-inline: 6px }
+.bl-market-card .btn:hover, .bl-bot-card .btn:hover { color: var(--fg) }
+
+.bl-bot-heading, .bl-market-header, .bl-market-detail-title { margin: clamp(6px,4vh,42px) 0 8px; gap: 16px }
+.bl-bot-heading h2, .bl-market-header h1, .bl-market-detail-title h2 {
+  font-size: clamp(22px, 4cqw, 28px);
+  line-height: 1.32;
+  letter-spacing: -.03em;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 650;
+}
+.bl-bot-heading .bl-sub, .bl-market-header .bl-sub { font-size: 14px; margin: 0; overflow-wrap: anywhere }
+.bl-bot-tabs { gap: 4px; flex-wrap: wrap }
+.bl-bot-tabs > .btn { color: var(--muted); font-size: 14px; border-radius: 8px; padding-inline: 12px }
+.bl-bot-tabs > .btn[aria-pressed=true] {
+  background: var(--active); color: var(--fg); font-weight: 550;
+}
+.bl-bot-profile .bl-bot-tabs { border-bottom: 1px solid var(--border); padding-bottom: 12px }
+.bl-bot-body, .bl-memory-editor, .bl-profile-options,
+.bl-market-root, .bl-market-assign, .bl-market-instructions {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0,1fr);
+  align-content: start;
+  gap: 14px;
+}
+.bl-bot-body > .bl-row, .bl-market-header > .bl-row, .bl-market-instructions > .bl-row,
+.bl-market-detail-title .bl-row { flex-wrap: wrap }
+.bl-bot-body > .btn, .bl-market-root > .btn, .bl-market-assign > .btn { justify-self: start }
+.bl-profile-options, .bl-memory-editor {
+  border-radius: 12px;
+  padding: 16px;
+  background: color-mix(in srgb, var(--side) 74%, var(--bg));
+  gap: 6px;
+}
+.bl-bot-body .bl-sub, .bl-market .bl-sub { margin: 0; line-height: 1.55; overflow-wrap: anywhere }
+.bl-profile-options .bl-inline:not(:first-child) { margin-top: 8px }
+.bl-memory-editor textarea.input { width: 100%; resize: vertical; min-height: 86px; max-height: 40dvh; margin-block: 6px }
+.bl-profile-warning:empty, .bl-rooms:not(.bl-room-chat) .bl-pane-foot:empty { display: none }
+.bl-bot-body > .bl-row > .bl-grow > .bl-select { max-width: 100% }
+.bl-profile-warning { background: var(--focus); padding: 12px; border-radius: 8px }
+.bl-bot-empty {
+  display: grid;
+  grid-column: 1/-1;
+  gap: 10px;
+  min-height: 164px;
+  place-items: center;
+  align-content: center;
+  color: var(--muted);
+  text-align: center;
+}
+.bl-bot-empty strong { color: var(--fg) }
+.bl-memory-item, .bl-equipped-row { padding: 13px 2px; border-bottom: 1px solid var(--border) }
+.bl-memory-item:first-child { padding-top: 0 }
+.bl-memory-text { line-height: 1.65; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px }
+.bl-memory-item .icon-btn { flex: none; color: var(--muted) }
+.bl-memory-item .bl-sub { font-size: 12px }
+.bl-equipped-row strong { font-size: 14px }
+.bl-equipped-row > .btn { flex: none }
+.bl-equipped-row .bl-sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+.bl-rooms .btn.bl-equipped { color: var(--blue-txt); background: var(--focus) }
+
+#main > .bl-market.bl-chat-page { --chat-width: 980px }
+.bl-market-root { gap: 20px; padding-bottom: 30px; margin-inline: auto }
+.bl-market-root > .bl-skill-fields { width: min(100%,740px); margin-inline: auto }
+.bl-market-header, .bl-market-tools { flex-wrap: wrap; justify-content: space-between }
+.bl-market-header .bl-grow { flex: 1 0 min(100%, 245px) }
+.bl-market-tools { gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 14px }
+.bl-market-search { display: flex; align-items: center; gap: 7px; width: min(100%,250px); color: var(--muted) }
+.bl-market-search > .ic { margin-right: -33px; margin-left: 9px; z-index: 1; pointer-events: none }
+.bl-market-search input.input { min-width: 0; width: 100%; padding-left: 32px }
+.bl-market-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,272px),1fr)); gap: 14px }
+.bl-market-card:hover, .bl-bot-card:focus-within, .bl-market-card:focus-within {
+  border-color: var(--border2);
+  background: color-mix(in srgb, var(--side) 42%, var(--bg));
+}
+.bl-market-open {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 14px;
+  padding: 18px 16px 12px;
+  text-align: left;
+  border-radius: 12px;
+}
+.bl-market-open > .bl-row { width: 100% }
+.bl-market-open strong { display: block }
+.bl-market-open .bl-badge, .bl-bot-body .bl-badge { flex: none; font-size: 12px; font-weight: 400 }
+.bl-market-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  color: var(--blue-txt);
+  background: var(--focus);
+  border-radius: 11px;
+}
+.bl-market-mark.public { color: light-dark(#197964,#6dcab4); background: color-mix(in srgb,currentColor 11%,transparent) }
+.bl-market-mark.private { color: light-dark(#7850a8,#c197f5); background: color-mix(in srgb,currentColor 12%,transparent) }
+.bl-market-caption {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.bl-market-card > .bl-row { margin: auto 13px 12px 17px; color: var(--muted); font-size: 12px; gap: 5px }
+.bl-market-card > .bl-row > .btn { flex: none }
+.bl-bot-faces { display: flex; align-items: center; margin-left: 5px }
+.bl-bot-faces > * { margin-left: -5px; box-shadow: 0 0 0 2px var(--bg); border-radius: 50% }
+.bl-market-taker { padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px }
+.bl-market-taker .btn { flex: none }
+.bl-market-description { font-size: 15px; line-height: 1.65; overflow-wrap: anywhere }
+.bl-market-instructions .bl-skill-prompt { max-height: 44dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px; margin: 0; border: 1px solid var(--border); border-radius: 10px; font-size: 14px; line-height: 1.6 }
+.bl-market-detail-title code { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
+@container (max-width:670px) {
+  .bl-market-search { width: 100% }
+  .bl-market-header { margin-top: 4px }
+  .bl-market-grid { gap: 10px }
+  .bl-market-root { gap: 14px }
+}
+@container (max-width:500px) {
+  .bl-market .bl-skill-pair { grid-template-columns: minmax(0,1fr) }
+  .bl-bot-tabs > .btn { font-size: 13px; padding-inline: 8px }
+  .bl-bot-tabs, .bl-bot-section-title { gap: 2px }
+  .bl-market-header .btn { font-size: 13px; padding-inline: 10px }
+  .bl-market-header > .bl-row { gap: 8px }
+  .bl-bot-card { padding: 14px }
+  .bl-bot-heading { gap: 12px }
+  .bl-bot-body .bl-row, .bl-market-instructions .bl-row { gap: 5px }
+  .bl-bot-body .input, .bl-market .input { font-size: 16px }
+  .bl-memory-item .bl-row { flex-wrap: wrap }
+}

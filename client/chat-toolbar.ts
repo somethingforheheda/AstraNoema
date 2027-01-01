@@ -575,6 +575,7 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
             ask.focus()
           }),
         ),
+        item('grid', '技能市场', () => S.team.ai.chatPage('skills')),
         item('plus', '管理技能', () => settings('技能')),
       ],
       { width: 224, above: true, sheet: true },

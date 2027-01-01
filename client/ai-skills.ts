@@ -7,6 +7,7 @@ import { editSkill, exportFile, importFile } from './skill-editor'
 
 function origin(s: Skill) {
   if (s.builtin) return '内置'
+  if (s.workspace) return s.owner ? '工作区公开' : (s.author || '工作区') + ' · 公开'
   if (!s.owner) return s.author ? s.author + ' 分享' : '共享'
   return s.members?.length ? '共享给 ' + s.members.length + ' 人' : '个人'
 }

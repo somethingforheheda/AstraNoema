@@ -11,6 +11,8 @@ import { watchSession } from './widgets'
 import { members, share, makePrivate } from './members'
 import { inbox, reminder, unread, refresh as refreshSocial } from './social'
 import { cfg } from './ai-config'
+import { botIdentities, roomsAvailable } from './ai-settings-state'
+import { face } from './agent-ui'
 import type { CollectionRule } from '../web/collection-schema.ts'
 import { isLayout, type Options, type Tab } from './sidebar-layout'
 import { bindTeamSpaceDrop } from './sidebar-space-drop'
@@ -84,11 +86,18 @@ let version = 0
 let conflict = false
 let ownsSidebar: (() => boolean) | undefined
 let access: number | undefined
+// A feature tab is session-local. It does not modify or take a slot in
+// the user's syncable layout, including already full six-tab layouts.
+let roomsSelected = false
+const roomsEnabled = () => !draft && !S.team.public && S.team.aiEnabled !== false &&
+  S.team.info.canCreate && roomsAvailable()
+const roomRoute = () => /^#\/ai\/(rooms(?:-new)?|room-[\w-]+|profile-[\w-]+|skills)(?:\?|$)/.test(location.hash)
 
 // A Team adapter can be reused by another account or workspace. Retire stale
 // requests before exposing local edits or letting a new session start a save.
 function sidebarSession() {
   if (!ownsSidebar?.()) {
+    roomsSelected = roomRoute()
     draft = undefined
     dirty = conflict = false
   } else if (access === S.team.access) return ownsSidebar
@@ -120,6 +129,7 @@ function currentTab(tabs: Tab[]) {
   return tabs.find((tab) => tab.id === pref.sidebarTab) || tabs[0]
 }
 function chooseTab(id: string) {
+  roomsSelected = false
   pref.sidebarTab = id
   preferences()
   renderSidebar()
@@ -544,10 +554,10 @@ function tabMenu(tab: Tab, target: HTMLElement | MouseEvent) {
         () => edit((_, all) => all.splice(index, 1)), L('删除选项卡', 'Delete tab'), true), null, 'danger') : null,
   ], { width: 219, sheet: true })
 }
-function tabStrip(tab: Tab) {
+function tabStrip(tab: Tab, rooms: boolean) {
   const tabs = currentTabs()
   const buttons = tabs.map(t => {
-    const active = t === tab
+    const active = !rooms && t === tab
     const name = tabLabel(t)
     const node = btn(tabIcons[t.id] || 'folder', active ? name : null,
       (_: Event, trigger: HTMLElement) => active ? tabMenu(t, trigger) : chooseTab(t.id),
@@ -561,7 +571,16 @@ function tabStrip(tab: Tab) {
     }
     return node
   })
-  return div('bl-side-tabs' + (tabs.length > 4 ? ' crowded' : ''), buttons,
+  if (roomsEnabled()) {
+    const label = L('AI 群聊', 'AI groups')
+    const node = btn('people', span('truncate', label), () => S.team.ai.chatPage('rooms'),
+      'bl-nav-tab bl-room-tab' + (rooms ? ' active' : ''), label, 17)
+    node.setAttribute('aria-label', label)
+    node.setAttribute('aria-pressed', String(rooms))
+    const chat = tabs.findIndex(t => t.id === 'chat')
+    buttons.splice(chat < 0 ? 1 : chat + 1, 0, node)
+  }
+  return div('bl-side-tabs' + (buttons.length > 4 ? ' crowded' : ''), buttons,
     draft && tabs.length < 6 ? ib('plus', L('添加选项卡', 'Add tab'), (_: Event, b: HTMLElement) => addTab(b), 'tiny') : null)
 }
 
@@ -691,8 +710,6 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
       section.add = () => ai.chatPage()
       section.entries = cfg.chats.map(c => () =>
         btn(c.pinned ? 'star' : 'comment', c.name || L('新对话', 'New chat'), () => ai.chatPage(c.id), 'nav-btn'))
-      if (cfg.defaults.botRooms && S.team.info.canCreate)
-        section.entries.unshift(() => btn('people', L('AI 群聊', 'AI group chat'), () => ai.chatPage('rooms'), 'nav-btn'))
       break
     case 'agents':
       section.open = () => ai.agents()
@@ -852,15 +869,49 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
   return node
 }
 
+function roomSidebar(list: HTMLElement) {
+  const open = (id: string) => S.team.ai.chatPage(id)
+  const current = location.hash.split('?')[0]
+  function link(id: string, label: string, glyph: string | HTMLElement, aria = label) {
+    const mark = typeof glyph === 'string' ? icon(glyph, 17) : glyph
+    const button = btn(null, [mark, span('truncate', label)], () => open(id), 'nav-btn bl-room-shortcut')
+    button.setAttribute('aria-label', aria)
+    if (current === '#/ai/' + id) button.setAttribute('aria-current', 'page')
+    return button
+  }
+  const root = h('section', { 'data-section': 'rooms', 'aria-label': L('群聊导航', 'Group navigation') })
+  root.append(
+    link('rooms', L('群聊首页', 'All groups'), 'people'),
+    link('rooms-new', L('发起群聊', 'Start a group'), 'plus'),
+    link('skills', L('技能市场', 'Skill marketplace'), 'grid'),
+  )
+  const title = (text: string) => div('bl-room-side-label', text)
+  const groups = cfg.rooms || []
+  root.append(title(L('我的群聊', 'My groups')))
+  for (const room of groups) {
+    const node = link(room.id, room.name, 'people', L('打开群聊 ', 'Open group ') + room.name)
+    if (room.role === 'invited') node.append(span('bl-room-side-invite', L('邀请', 'Invite')))
+    root.append(node)
+  }
+  if (!groups.length) root.append(div('side-empty', L('暂无群聊', 'No groups yet')))
+  root.append(title(L('我的 Bot', 'My Bots')))
+  for (const bot of botIdentities())
+    root.append(link('profile-' + bot.id, bot.name, face(bot.avatar, 22), L('管理 ', 'Manage ') + bot.name))
+  list.append(root)
+}
+
 export function refreshSidebar(...keys: string[]) {
-  if (!draft && S.doc && keys.some(key => document.querySelector('#sidebar [data-section="' + key + '"]')))
+  const routing = keys.includes('rooms-route') || keys.includes('rooms-enabled')
+  if (routing) roomsSelected = roomsEnabled() && roomRoute()
+  if (!draft && S.doc && (routing || keys.some(key => document.querySelector('#sidebar [data-section="' + key + '"]'))))
     renderSidebar()
 }
 export function sidebar(nav: Navigation) {
   const tab = currentTab(currentTabs())
   const list: HTMLElement = div('side-list bl-side-list')
-  list.dataset.tab = tab.id + (draft ? ':edit' : '')
-  if (!draft && (tab.id === 'home' || tab.shortcuts.includes('library'))) list.dataset.collections = 'true'
+  const rooms = roomsSelected && roomsEnabled()
+  list.dataset.tab = rooms ? 'ai-rooms' : tab.id + (draft ? ':edit' : '')
+  if (!draft && !rooms && (tab.id === 'home' || tab.shortcuts.includes('library'))) list.dataset.collections = 'true'
   let footer
   if (draft) {
     list.append(editGroup(tab, 'shortcuts'), editGroup(tab, 'sections'))
@@ -874,12 +925,13 @@ export function sidebar(nav: Navigation) {
       renderSidebar()
     }, 'btn subtle'), done)
   } else {
+    if (rooms) roomSidebar(list)
     const choices = shortcuts()
-    for (const key of tab.shortcuts) {
+    for (const key of rooms ? [] : tab.shortcuts) {
       const choice = shortcut(key, choices)
       if (choice) list.append(shortcutRow(key, choice))
     }
-    for (const key of tab.sections) {
+    for (const key of rooms ? [] : tab.sections) {
       const section = showSection(tab, key, nav)
       if (section) list.append(section)
     }
@@ -896,7 +948,7 @@ export function sidebar(nav: Navigation) {
     }
   }
   return {
-    tabs: tabStrip(tab), list, footer,
+    tabs: tabStrip(tab, rooms), list, footer,
     inbox: btn('inbox', h('span', { id: 'bl-unread' }, unread()), () => inbox(), 'icon-btn bl-inbox', L('收件箱', 'Inbox'), 18),
   }
 }

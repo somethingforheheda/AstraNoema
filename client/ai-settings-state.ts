@@ -7,6 +7,14 @@ import type { Skill, SkillDraft } from './skill-model'
 export type ChatSummary = { id: string; name: string; pinned?: boolean | 0 | 1; edited?: number }
 export type RoomSummary = {id:string; name:string; owner:string; host:string; role:'owner' | 'member' | 'invited'; edited:number}
 export type RoomBot = {name: string; avatar?: string; description?: string}
+export type BotIdentity = RoomBot & { id: string; custom?: Persona }
+
+export function botIdentities(): BotIdentity[] {
+  const builtins = Object.entries(cfg.roomBots || {}).map(([id, profile]) => ({ ...profile, id }))
+  const custom = cfg.agents.filter(a => a.owner && 'trigger' in a && a.trigger === 'manual' && !a.routine)
+  return [...builtins, ...custom.map(a => ({ ...a, custom: a }))]
+}
+
 type Defaults = Record<string, unknown> & {
   botRooms?: boolean
   sharedRoomReplies?: boolean
@@ -38,6 +46,8 @@ type Edit =
 export const cfg: Settings = { providers: [], defaults: {}, skills: [], chats: [], agents: [] }
 
 // The workspace and a deep-linked conversation can share one initial read.
+let roomOwner: (() => boolean) | undefined
+export const roomsAvailable = () => !!roomOwner?.() && cfg.defaults.botRooms === true && !!cfg.roomBots
 let startup: Promise<void> | undefined
 let generation = 0
 let pending: Promise<void> | undefined
@@ -53,8 +63,11 @@ export const chatSettings = () => startup ?? update()
 // All write routes respond with the entire settings document. Keep unrelated
 // domains intact, including an agent list refreshed by a different dialog.
 function publish(action: 'settings' | Edit[0], data: Settings, agents: Persona[]) {
-  const roomsEnabled = cfg.defaults.botRooms
+  const roomsEnabled = roomsAvailable()
   if (action === 'settings' || action === 'prefs' || action === 'provider' || action === 'delete-provider') {
+    const current = S.team, user = current?.info?.user?.id, workspace = current?.info?.workspace?.id
+    roomOwner = () => S.team === current && !current?.ended && user === current?.info?.user?.id &&
+      workspace === current?.info?.workspace?.id
     cfg.rooms = data.rooms
     cfg.roomBots = data.roomBots
   }
@@ -87,7 +100,7 @@ function publish(action: 'settings' | Edit[0], data: Settings, agents: Persona[]
   }
   if (roomsEnabled && !cfg.defaults.botRooms && typeof document !== 'undefined' && document.dispatchEvent)
     document.dispatchEvent(new Event('bl:rooms-off'))
-  S.team?.refreshSidebar?.('chats', 'agents')
+  S.team?.refreshSidebar?.('chats', 'agents', 'rooms', ...(roomsEnabled !== roomsAvailable() ? ['rooms-enabled'] : []))
   if (action !== 'settings' && action !== 'edit-chat' && action !== 'delete-chat') {
     document.querySelectorAll('[data-pane="chat"]').forEach(el => el.dispatchEvent(new Event('bl:models')))
   }

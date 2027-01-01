@@ -156,6 +156,7 @@ impl Site {
             "SELECT data FROM chats LIMIT 1",
             "SELECT data FROM ai_rooms LIMIT 1",
             "SELECT data FROM ai_room_posts LIMIT 1",
+            "SELECT data FROM ai_bot_profiles LIMIT 1",
             "SELECT url FROM links LIMIT 1",
             "SELECT url FROM web_links LIMIT 1",
             "SELECT data FROM plans LIMIT 1",

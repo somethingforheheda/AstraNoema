@@ -199,6 +199,7 @@ class Site:
                 ("chats", "data"),
                 ("ai_rooms", "data"),
                 ("ai_room_posts", "data"),
+                ("ai_bot_profiles", "data"),
                 ("links", "url"),
                 ("web_links", "url"),
                 ("plans", "data"),

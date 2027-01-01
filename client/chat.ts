@@ -53,10 +53,12 @@ export function chatPage(id = '', fromHistory = false, options: ChatOptions = {}
     if (inChatPage()) history.replaceState(history.state, '', hash)
     else history.pushState({ boundlessBack: true, chatReturn: location.hash || '#/' }, '', hash)
   }
-  if (id === 'rooms' || id.startsWith('room-')) {
-    void roomPage(id).catch(fail)
+  if (id === 'rooms' || id === 'rooms-new' || id === 'skills' || id.startsWith('room-') || id.startsWith('profile-')) {
+    void roomPage(id.split('?')[0]).catch(fail)
+    S.team.refreshSidebar?.('rooms-route')
     return
   }
+  if (document.querySelector('#sidebar .bl-room-tab.active')) S.team.refreshSidebar?.('rooms-route')
   void chat(undefined, { ...options, full: true, id }).catch(fail)
 }
 
@@ -109,6 +111,7 @@ function chatLayout(full: () => boolean) {
       if (location.hash.startsWith('#/ai/')) {
         history.replaceState(null, '', S.pageId ? '#/' + S.pageId : '#/')
       }
+      if (pane.classList.contains('bl-rooms')) S.team.refreshSidebar?.('rooms-route')
       renderBar()
       S.team.signal()
     })
@@ -121,7 +124,8 @@ async function roomPage(id: string) {
   dismiss()
   const owner = chatOwner()
   const view = chatLayout(() => true)
-  view.heading.textContent = 'AI 群聊'
+  const market = id === 'skills'
+  view.heading.textContent = market ? '技能市场' : 'AI 群聊'
   view.pane.classList.add('bl-rooms')
   const close = new AbortController()
   const live = () => !close.signal.aborted && owner.current() && paneLive(view.pane)
@@ -131,15 +135,18 @@ async function roomPage(id: string) {
   document.addEventListener('bl:clear-chat-drafts', leave, { signal: close.signal })
   enterPane(view.pane, () => view.place(true, [
     ib('comment', '普通对话', () => chatPage()),
-    ib('settings', 'AI 群聊设置', () => settings('AI 群聊')),
+    market
+      ? ib('settings', '管理技能', () => settings('技能'))
+      : ib('grid', '浏览技能市场', () => chatPage('skills')),
+    ...(!market ? [ib('settings', 'AI 群聊设置', () => settings('AI 群聊'))] : []),
   ]))
-  view.content.append(sub('正在打开群聊…'))
+  view.content.append(sub(market ? '正在打开技能市场…' : '正在打开群聊…'))
   try {
     const [module] = await Promise.all([import('./bot-rooms'), update()])
     if (live()) await module.openRooms({ ...view, live, signal: close.signal }, id)
   } catch (error) {
     if (!live()) return
-    view.content.replaceChildren(sub('无法打开群聊'), btn('people', '返回群聊列表', () => chatPage('rooms')))
+    view.content.replaceChildren(sub(market ? '无法打开技能市场' : '无法打开群聊'), btn('people', '返回群聊列表', () => chatPage('rooms')))
     fail(error)
   }
 }

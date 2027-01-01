@@ -131,6 +131,7 @@ jobs:
             tests/team/test_calendar_feed.py \
             tests/team/rust_wire.py::test_shared_room_membership_with_separate_worker \
             tests/team/rust_wire.py::test_private_worker_addresses_only_mentioned_bots_without_a_summary \
+            tests/team/rust_wire.py::test_private_worker_sends_only_the_current_bots_skills_and_durable_memory \
             tests/team/rust_wire.py::test_worker_sees_live_edits_and_notifies_on_commit \
             tests/team/test_ai.py::test_plan_undo_cannot_overwrite_a_later_edit \
             tests/team/test_proposal_contract.py::test_two_tabs_concurrent_approve_same_plan_applies_once
@@ -155,7 +156,7 @@ jobs:
           node --test tests/parity/sync-contract.mjs tests/parity/asset-contract.mjs
           python tests/rust_team_compat.py
           python tests/rust_team_compat.py --ai
-          python -m pytest -q tests/team/test_{agent_graph,ai_insert,ai,bot_rooms,chat_trace,shared_agents,skills,skill_files,transport,schedule_contract,site_scheduler,site_admin_ai,workspace_jobs,workspace_lifecycle,workspace_usage,parity_harness}.py \
+          python -m pytest -q tests/team/test_{agent_graph,ai_insert,ai,bot_rooms,bot_memory,chat_trace,shared_agents,skills,skill_files,transport,schedule_contract,site_scheduler,site_admin_ai,workspace_jobs,workspace_lifecycle,workspace_usage,parity_harness}.py \
             tests/team/test_page_layout.py::test_layout_chat_review_and_undo \
             tests/team/test_page_layout.py::test_layout_chat_links_widgets_and_views
           python tests/rust_team_check.py

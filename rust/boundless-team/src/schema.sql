@@ -138,6 +138,22 @@ CREATE TABLE IF NOT EXISTS ai_undo (id TEXT PRIMARY KEY,user TEXT,created INTEGE
 CREATE TABLE IF NOT EXISTS plan_chat (id TEXT PRIMARY KEY,user TEXT,chat TEXT);
 CREATE TABLE IF NOT EXISTS ai_private (pid TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY,user TEXT,name TEXT,settings TEXT,updated INTEGER);
+-- Permanent Bot state belongs to an identity, never to a room or a display name.
+-- Built-in Bot IDs recur across accounts. Only the owner can manage the sealed profile.
+CREATE TABLE IF NOT EXISTS ai_bot_profiles (
+    owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, bot TEXT NOT NULL,
+    version INTEGER NOT NULL, revision INTEGER NOT NULL, data BLOB NOT NULL,
+    PRIMARY KEY(owner,bot)
+);
+-- Short-term context is derived from the live room log, with a per-Bot reset cursor.
+CREATE TABLE IF NOT EXISTS ai_room_context (
+    room TEXT NOT NULL REFERENCES ai_rooms(id) ON DELETE CASCADE,
+    bot TEXT NOT NULL, after_stamp INTEGER NOT NULL, PRIMARY KEY(room,bot)
+);
+CREATE TRIGGER IF NOT EXISTS ai_bot_removed AFTER DELETE ON agents BEGIN
+    DELETE FROM ai_bot_profiles WHERE owner=OLD.user AND bot=OLD.id;
+    DELETE FROM ai_room_context WHERE bot=OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY,agent TEXT,created INTEGER,status TEXT,info TEXT,done INTEGER);
 CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY,user TEXT,action TEXT,target TEXT,stamp INTEGER);
 CREATE TABLE IF NOT EXISTS workspaces (

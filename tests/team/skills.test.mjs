@@ -11,6 +11,7 @@ test('skill copies preserve Markdown and placement but start private, without th
   const copy = asDraft(mine, true)
   assert.deepEqual(copy.members, [])
   assert.equal(copy.id, undefined)
+  assert.equal(copy.workspace, false)
   assert.equal(copy.prompt, mine.prompt)
   assert.equal(copy.options.skillName, '')
   assert.equal(copy.options.page, false)

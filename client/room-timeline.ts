@@ -108,7 +108,11 @@ function members(view: View, session: RoomSession, composer: Composer, signal: A
     )
     button.title = b.description || b.name
     button.setAttribute('aria-label', '点名 ' + b.name)
-    roster.append(button)
+    if (room.role === 'owner') {
+      const preferences = ib('settings', b.name + '的记忆与技能', () =>
+        chatPage('profile-' + b.id + '?room=' + room.id), 'tiny', 15)
+      roster.append(div('bl-room-bot-contact', button, preferences))
+    } else roster.append(button)
   }
   const leave = () =>
     confirmAction(

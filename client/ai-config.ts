@@ -283,6 +283,28 @@ export function loadAiState(kind: 'config' | 'agents') {
   return kind === 'agents' ? ai<AgentSettings>('agents') : update()
 }
 
+export function skillHost(active: () => boolean): SkillHost {
+  const team = S.team, actor = team.info.user.id
+  const canPublish = team.info.canCreate && team.info.user.kind !== 'guest'
+  return {
+    active,
+    canPublish,
+    people: !canPublish ? [] : (team.info.people ?? []).filter(
+      (p: import('./net').Person) => !p.disabled && p.kind !== 'guest' && p.id !== actor,
+    ),
+    items: () => orderedSkills(cfg.skills, cfg.defaults?.order ?? []),
+    reorder: async order => {
+      if (active()) await update('prefs', { defaults: { order } })
+    },
+    save: async data => {
+      if (active()) await update('skill', data)
+    },
+    remove: async id => {
+      if (active()) await update('delete-skill', { id })
+    },
+  }
+}
+
 export async function aiSettingsPanel(
   selected: string,
   refresh: TabRefresh,
@@ -306,20 +328,10 @@ export async function aiSettingsPanel(
     const active = () => !!actor && S.team === team && !team.ended && actor === team.info.user.id
     const [library] = await Promise.all([import('./ai-skills'), configRead(fresh)])
     if (!active()) return { content: [] }
-    const host: SkillHost = {
-      active,
-      people: team.info.user.kind === 'guest' ? [] : (team.info.people ?? []).filter(
-        (person: import('./net').Person) => !person.disabled && person.kind !== 'guest' && person.id !== actor,
-      ),
-      items: () => orderedSkills(cfg.skills, cfg.defaults?.order ?? []),
-      reorder: async order => {
-        if (!active()) return
-        await update('prefs', { defaults: { order } })
-      },
-      save: data => update('skill', data),
-      remove: id => update('delete-skill', { id }),
+    return {
+      ...library.skillsLibrary(skillHost(active)),
+      footer: quiet('打开技能市场', () => S.team.ai.chatPage('skills'), 'grid'),
     }
-    return library.skillsLibrary(host)
   }
   await configRead(fresh)
   return settingsPanel(selected, refresh)
@@ -360,8 +372,10 @@ function settingsPanel(tab: string, refresh: TabRefresh) {
           }),
           sub('仅影响你发出的消息。开启后，没有点名的群消息也会连同近期对话交给自己的模型判断，使用你的额度。')
         ] : []),
-        row(icon('shield', 20), flex(h('strong', '', '只分享本群文字'),
-          sub('群消息可能交给成员选择的模型。不会自动附带笔记、文件、其他对话或代理的固定来源。'))),
+        row(icon('book', 20), flex(h('strong', '', '每位 Bot 有独立记忆和技能'),
+          sub('在「我的 Bot」管理长期记忆、各群的短期记忆与技能。私人群可自动记住偏好，支持关闭。'))),
+        row(icon('shield', 20), flex(h('strong', '', '多人群的使用范围'),
+          sub('近期群消息、允许在多人群使用的记忆、已添加的内置或公开技能可能交给发言人的模型。不会自动附带私人笔记、文件或其他对话。'))),
       ],
       footer: on ? action('打开 AI 群聊', () => S.team.ai.chatPage('rooms'), 'people') : undefined,
     }

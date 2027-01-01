@@ -56,28 +56,46 @@ function skillFields(draft: SkillDraft) {
 }
 
 function sharing(host: SkillHost, draft: SkillDraft) {
-  const people = host.people
   const selected = new Set(draft.members)
-  const summary = h('summary')
-  const draw = () => { summary.textContent = selected.size ? '共享给 ' + selected.size + ' 位成员' : '仅自己可用' }
-  draw()
-  const recipients = people.map(person => check(person.name, selected.has(person.id), (on: boolean) => {
-    if (on) selected.add(person.id)
-    else selected.delete(person.id)
-    draw()
-  }))
-  for (const id of selected) {
-    if (!people.some(p => p.id === id)) recipients.push(check('成员已不可用', true, (on: boolean) => {
-      if (on) selected.add(id)
+  const people = host.people
+  const panel = div('bl-skill-choices')
+  const info = sub()
+  const note = h('span', {class:'bl-skill-save-note truncate', 'aria-live':'polite'})
+  let scope = host.canPublish && (draft.workspace ?? !draft.id) ? 'workspace' :
+    selected.size ? 'members' : 'private'
+  const recipients = div('bl-skill-choices')
+  for (const id of new Set([...people.map(p => p.id), ...selected])) {
+    const person = people.find(p => p.id === id)
+    recipients.append(check(person?.name || '成员已不可用', selected.has(id), yes => {
+      if (yes) selected.add(id)
       else selected.delete(id)
-      draw()
     }))
   }
+  const choices = [
+    ['workspace', '工作区公开', '当前工作区的所有成员都可以查看、使用和复制技能内容。'],
+    ['private', '私密', '仅自己可见。私密技能不会带进多人群。'],
+    ['members', '指定成员', '仅自己和下方选中的成员可以查看、使用和复制技能内容。'],
+  ]
+  function draw() {
+    panel.replaceChildren()
+    for (const [value, name, note] of choices) {
+      if (value === 'members' && !recipients.childElementCount) continue
+      const option = btn(null, name, () => { scope = value; draw() }, 'btn small')
+      option.setAttribute('aria-pressed', String(scope === value))
+      panel.append(option)
+      if (scope === value) info.textContent = note
+    }
+    recipients.hidden = scope !== 'members'
+    note.textContent = scope === 'workspace' ? '公开至工作区' : scope === 'members' ? '分享给指定成员' : '仅自己可见'
+  }
+  draw()
   return {
-    element: recipients.length
-      ? h('details', 'bl-skill-more', summary, sub('所选成员可查看、使用和复制指令。'), div('bl-skill-choices', recipients))
-      : sub('仅自己可用'),
-    members: () => [...selected],
+    note,
+    element: host.canPublish ? div('bl-skill-access', h('strong', '', '可见范围'), panel, info, recipients) : sub('仅自己可用'),
+    read() {
+      if (scope === 'members' && !selected.size) throw Error('请选择共享成员，或切换为私密')
+      return { workspace: scope === 'workspace', members: scope === 'members' ? [...selected] : [] }
+    },
   }
 }
 
@@ -143,7 +161,7 @@ export function editSkill(host: SkillHost, draft: SkillDraft, cancel: () => void
   const save = action('保存技能', () => run(async () => {
     const data = await read()
     if (!valid()) return
-    await host.save({ ...data, id: draft.id, members: share.members() })
+    await host.save({ ...data, id: draft.id, expected: draft.expected, ...share.read() })
     if (valid()) {
       toast('技能已保存')
       done()
@@ -152,8 +170,8 @@ export function editSkill(host: SkillHost, draft: SkillDraft, cancel: () => void
   form.append(
     div('bl-skill-bar', button('返回', cancel, 'btn small', 'left'), h('strong', '', draft.id ? '编辑技能' : '新建技能'),
       grow(), div('bl-skill-tabs', fill, code)),
-    body, share.element, warning, error,
-    div('bl-skill-bar bl-skill-foot', grow(), quiet('取消', cancel), save),
+    share.element, warning, body, error,
+    div('bl-skill-bar bl-skill-foot', share.note, grow(), quiet('取消', cancel), save),
   )
   render()
   return form

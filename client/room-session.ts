@@ -399,7 +399,8 @@ export class RoomSession {
       )
       if (!current()) return
       if (result.id !== this.room.id || typeof result.calls !== 'number') throw Error('回复未完成')
-      const done = job.answered ? '已保存' : '已送达，暂无 Bot 接话'
+      const retained = Array.isArray(result.remembered) ? result.remembered.join('、') : ''
+      const done = retained ? retained + ' 已加入长期记忆' : job.answered ? '已保存' : '已送达，暂无 Bot 接话'
       this.notice = done + ' · 本次 ' + result.calls + ' 次模型调用'
       this.outgoing.delete(job.nonce)
     } catch (err) {

@@ -94,6 +94,7 @@
 !team/ai_review.py
 !team/automation.py
 !team/bot_rooms.py
+!team/bot_memory.py
 !team/room_routing.py
 !team/room_store.py
 !team/calendar_feed.py

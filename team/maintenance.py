@@ -143,7 +143,7 @@ def _copy_workspace(src, dst, restore, vault):
         for (value,) in db.execute("SELECT data FROM versions WHERE data IS NOT NULL"):
             media.update(assets(load(zlib.decompress(value))))
         encrypted = [("providers", "secret"), ("chats", "data")]
-        for table in ("ai_rooms", "ai_room_posts"):
+        for table in ("ai_rooms", "ai_room_posts", "ai_bot_profiles"):
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                 encrypted.append((table, "data"))
         protected = any(db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone() for table, _ in encrypted)
